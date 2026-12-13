@@ -11,6 +11,22 @@
 #include "BeatStyles.h"
 #include "Theme.h"
 
+// AZ BEAT plagini: DEMO / PRO darvozasi va foydalanish statistikasi (AZ MUS ichida — bo'sh)
+#if AZ_BEAT_PLUGIN
+ #include "AzGate.h"
+#else
+namespace azgate
+{
+    inline bool allow (const char*) { return true; }
+    inline void track (const char*, int = 1) {}
+    inline void trackT (const char*) {}
+    inline bool padAllowed (int) { return true; }
+    inline bool slotAllowed (int) { return true; }
+    inline bool styleAllowed (int) { return true; }
+}
+#endif
+#define AZ_GATE(f) do { if (! azgate::allow (f)) return; } while (0)
+
 namespace az
 {
 namespace beat
@@ -708,7 +724,7 @@ private:
     // stepIdx >= 0 — sekvenserdan (lane qiymatlari qo'llanadi), stepSec — step davomiyligi
     void trigger (const beat::Snapshot& s, int p, int vel, int offset, int stepIdx = -1, double stepSec = 0.125)
     {
-        if (p < 0 || p >= beat::numPads) return;
+        if (p < 0 || p >= beat::numPads || ! azgate::padAllowed (p)) return;
         const auto& pd = s.pads[p];
         if (pd.sample == nullptr || pd.sample->getNumSamples() < 2 || pd.mute || (s.anySolo && ! pd.solo)) return;
         if (pd.choke > 0) for (auto& v : voices) if (v.active && s.pads[v.pad].choke == pd.choke) { v.releasing = true; v.relInc = 1.0f / (0.004f * (float) outRate); }
@@ -872,9 +888,9 @@ public:
         prevB.setButtonText (juce::String::fromUTF8 ("\xe2\x97\x80")); nextB.setButtonText (juce::String::fromUTF8 ("\xe2\x96\xb6"));
         prevB.setTooltip (U ("Papkadagi oldingi sample (\xe2\x86\x90). Shift: oldingi MOS sample"));
         nextB.setTooltip (U ("Papkadagi keyingi sample (\xe2\x86\x92). Shift: keyingi MOS sample (tonallik/BPM)"));
-        prevB.onClick = [this] { browse (-1, juce::ModifierKeys::currentModifiers.isShiftDown()); };
-        nextB.onClick = [this] { browse (+1, juce::ModifierKeys::currentModifiers.isShiftDown()); };
-        normB.onClick = [this] { plugin.pad (sel).setProperty ("norm", normB.getToggleState(), plugin.um()); plugin.previewPad (sel); };
+        prevB.onClick = [this] { azgate::track ("sample_browse"); browse (-1, juce::ModifierKeys::currentModifiers.isShiftDown()); };
+        nextB.onClick = [this] { azgate::track ("sample_browse"); browse (+1, juce::ModifierKeys::currentModifiers.isShiftDown()); };
+        normB.onClick = [this] { azgate::track ("normalize"); plugin.pad (sel).setProperty ("norm", normB.getToggleState(), plugin.um()); plugin.previewPad (sel); };
         setWantsKeyboardFocus (true);
         sliceB.setTooltip (U ("Loopni transientlar bo'yicha 20 padga bo'lish va patternni avtomatik yozish (Nerve)"));
         #if AZ_BEAT_PLUGIN
@@ -904,21 +920,22 @@ public:
         panK.getProperties().set ("bipolar", true); tuneK.getProperties().set ("bipolar", true); fineK.getProperties().set ("bipolar", true);
         gainK.setDoubleClickReturnValue (true, 0); panK.setDoubleClickReturnValue (true, 0); tuneK.setDoubleClickReturnValue (true, 0); fineK.setDoubleClickReturnValue (true, 0);
 
-        auto bindPad = [this] (juce::Slider& s, const char* id) { s.onValueChange = [this, &s, id] { plugin.pad (sel).setProperty (id, s.getValue(), plugin.um()); repaint(); }; };
+        auto bindPad = [this] (juce::Slider& s, const char* id) { s.onValueChange = [this, &s, id] { azgate::trackT ("knob"); plugin.pad (sel).setProperty (id, s.getValue(), plugin.um()); repaint(); }; };
         bindPad (gainK, "gain"); bindPad (panK, "pan");
-        gainK.onValueChange = [this] { plugin.pad (sel).setProperty ("gain", gainK.getValue(), plugin.um()); padF[sel].setValue (gainK.getValue(), juce::dontSendNotification); repaint(); };
+        gainK.onValueChange = [this] { azgate::trackT ("knob"); plugin.pad (sel).setProperty ("gain", gainK.getValue(), plugin.um()); padF[sel].setValue (gainK.getValue(), juce::dontSendNotification); repaint(); };
         atkK.textFromValueFunction = decK.textFromValueFunction = [] (double v) { return v >= 1000 ? juce::String (v / 1000.0, 2) + " s" : juce::String (v, v < 10 ? 1 : 0) + " ms"; }; bindPad (tuneK, "tune"); bindPad (fineK, "fine"); bindPad (atkK, "attack"); bindPad (decK, "decay"); bindPad (dlyK, "delay");
         swingK.onValueChange = [this] { plugin.state.setProperty ("swing", swingK.getValue() / 100.0, plugin.um()); };
-        revB.onClick  = [this] { plugin.pad (sel).setProperty ("reverse", revB.getToggleState(), plugin.um()); repaint(); };
-        syncB.onClick = [this] { plugin.pad (sel).setProperty ("sync", syncB.getToggleState(), plugin.um()); };
-        muteB.onClick = [this] { plugin.pad (sel).setProperty ("mute", muteB.getToggleState(), plugin.um()); repaint(); };
-        soloB.onClick = [this] { plugin.pad (sel).setProperty ("solo", soloB.getToggleState(), plugin.um()); repaint(); };
+        revB.onClick  = [this] { azgate::track ("reverse"); plugin.pad (sel).setProperty ("reverse", revB.getToggleState(), plugin.um()); repaint(); };
+        syncB.onClick = [this] { azgate::track ("sync"); plugin.pad (sel).setProperty ("sync", syncB.getToggleState(), plugin.um()); };
+        muteB.onClick = [this] { azgate::track ("mute_solo"); plugin.pad (sel).setProperty ("mute", muteB.getToggleState(), plugin.um()); repaint(); };
+        soloB.onClick = [this] { azgate::track ("mute_solo"); plugin.pad (sel).setProperty ("solo", soloB.getToggleState(), plugin.um()); repaint(); };
         chokeBox.onChange = [this] { plugin.pad (sel).setProperty ("choke", chokeBox.getSelectedId() - 1, plugin.um()); };
         seqB.onClick = [this] { plugin.state.setProperty ("seqOn", seqB.getToggleState(), plugin.um()); };
         lenBox.onChange = [this] { plugin.setMeter ((int) plugin.state.getProperty ("meter", 0), lenBox.getSelectedId(), plugin.um()); refresh(); };
         rateBox.onChange = [this] { plugin.state.setProperty ("rate", rateBox.getSelectedId() - 1, plugin.um()); };
         clearB.onClick = [this]
         {
+            azgate::track ("clear");
             juce::PopupMenu m; m.addItem (1, U ("Tanlangan pad qatorini tozalash")); m.addItem (2, U ("Butun patternni tozalash"));
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&clearB), [this] (int r)
             {
@@ -928,16 +945,17 @@ public:
         };
         humanB.onClick = [this]
         {
+            AZ_GATE ("humanize");
             juce::Random r;
             for (int p = 0; p < beat::numPads; ++p) for (int s = 0; s < plugin.length(); ++s)
                 if (const int v = plugin.stepVel (p, s); v > 0) plugin.setStep (p, s, juce::jlimit (30, 127, v + r.nextInt ({ -14, 15 })), plugin.um());
             repaint();
         };
-        loadSmpB.onClick = [this] { chooseFile (U ("Sample tanlang"), "*.wav;*.aif;*.aiff;*.flac;*.mp3", false, [this] (juce::File f) { plugin.loadSample (sel, f); refresh(); }); };
-        loadKitB.onClick = [this] { chooseFile (U ("AZ BEAT kit"), "*.azkit", false, [this] (juce::File f) { plugin.loadKit (f); refresh(); }); };
-        saveKitB.onClick = [this] { chooseFile (U ("Kitni saqlash"), "*.azkit", true, [this] (juce::File f) { plugin.saveKit (f.withFileExtension ("azkit")); }); };
-        defaultB.onClick = [this] { plugin.loadDefaultKit (false); refresh(); };
-        sliceB.onClick = [this] { chooseFile (U ("Loop tanlang (Slice)"), "*.wav;*.aif;*.aiff;*.flac;*.mp3", false, [this] (juce::File f) { doSlice (f); }); };
+        loadSmpB.onClick = [this] { AZ_GATE ("sample_load"); chooseFile (U ("Sample tanlang"), "*.wav;*.aif;*.aiff;*.flac;*.mp3", false, [this] (juce::File f) { plugin.loadSample (sel, f); refresh(); }); };
+        loadKitB.onClick = [this] { AZ_GATE ("kit_load"); chooseFile (U ("AZ BEAT kit"), "*.azkit", false, [this] (juce::File f) { plugin.loadKit (f); refresh(); }); };
+        saveKitB.onClick = [this] { AZ_GATE ("kit_save"); chooseFile (U ("Kitni saqlash"), "*.azkit", true, [this] (juce::File f) { plugin.saveKit (f.withFileExtension ("azkit")); }); };
+        defaultB.onClick = [this] { azgate::track ("kit_default"); plugin.loadDefaultKit (false); refresh(); };
+        sliceB.onClick = [this] { AZ_GATE ("slice"); chooseFile (U ("Loop tanlang (Slice)"), "*.wav;*.aif;*.aiff;*.flac;*.mp3", false, [this] (juce::File f) { doSlice (f); }); };
         toMidiB.onClick = [this] { patternToMidi(); };
 
         // ---- Nerve lane tablari: velocity + 7 lane
@@ -979,7 +997,7 @@ public:
                 if (p == sel) gainK.setValue (padF[p].getValue(), juce::dontSendNotification);
                 repaint (mixPanel().toNearestInt());
             };
-            f.onDragStart = [this, p] { if (sel != p) { sel = p; refresh(); } };
+            f.onDragStart = [this, p] { azgate::trackT ("mixer"); if (sel != p) { sel = p; refresh(); } };
         }
         addChildComponent (nameEd);
         nameEd.setFont (font (12, 600)); nameEd.setJustification (juce::Justification::centredLeft); nameEd.setIndents (6, 2);
@@ -1011,7 +1029,7 @@ public:
             auto* b = fTypeB.add (new juce::TextButton (ft[i])); addAndMakeVisible (b);
             b->setClickingTogglesState (true); b->setRadioGroupId (772); b->getProperties().set ("radius", 4.0f);
             b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffc04a).withAlpha (0.35f));
-            b->onClick = [this, i] { if (fTypeB[i]->getToggleState()) { plugin.pad (sel).setProperty ("f_type", i, plugin.um()); repaint(); } };
+            b->onClick = [this, i] { if (fTypeB[i]->getToggleState()) { azgate::track ("filter"); plugin.pad (sel).setProperty ("f_type", i, plugin.um()); repaint(); } };
         }
         const char* fs[] = { "1P", "2P", "4P" };
         for (int i = 0; i < 3; ++i)
@@ -1204,6 +1222,13 @@ private:
             if ((bool) v["mute"]) label (g, "M", r.reduced (8, 22).withHeight (12), 9, yellow, Justification::topLeft, 800);
             if ((bool) v["solo"]) label (g, "S", r.reduced (20, 22).withHeight (12), 9, green, Justification::topLeft, 800);
             if ((int) v["choke"] > 0) label (g, "CH" + String ((int) v["choke"]), r.reduced (8, 6).withTrimmedTop (r.getHeight() - 40).withHeight (12), 8.5f, blue, Justification::centredRight, 700);
+            if (! azgate::padAllowed (i))
+            {   // DEMO: pad 9-20 yopiq
+                g.setColour (Colours::black.withAlpha (0.55f)); g.fillRoundedRectangle (r, 10);
+                auto t = r.withSizeKeepingCentre (38, 16);
+                g.setColour (yellow.withAlpha (0.9f)); g.fillRoundedRectangle (t, 4);
+                label (g, "PRO", t, 9, Colour (0xff111111), Justification::centred, 800);
+            }
         }
         caps (g, U ("PADLAR \xc2\xb7 SAMPLE'NI SUDRAB TASHLANG"), { 16, 48, 380, 12 }, 8.5f);
         // step grid (Nerve)
@@ -1218,6 +1243,7 @@ private:
             g.setColour (p == sel ? beatColour (p).withAlpha (0.25f) : Colours::white.withAlpha (0.03f)); g.fillRoundedRectangle (row, 4);
             label (g, String (p + 1) + "  " + (v["name"].toString().isEmpty() ? String::fromUTF8 ("\xe2\x80\x94") : v["name"].toString()), row.reduced (6, 0), 8.5f, (bool) v["mute"] ? dim2 : text, Justification::centredLeft, 500);
             if (const int bus = (int) v.getProperty ("bus", 0); bus > 0) label (g, "B" + String (bus), row.reduced (4, 0), 7.5f, Colour (0xff4ad6ff), Justification::centredRight, 700);
+            if (! azgate::padAllowed (p)) label (g, "PRO", row.reduced (4, 0), 7.5f, yellow, Justification::centredRight, 800);
             if (lane >= 0) continue;
             auto st = AzBeatPlugin::intList (v["steps"], 0), ra = AzBeatPlugin::intList (v["ratchet"], 1);
             for (int s = 0; s < L; ++s)
@@ -1591,6 +1617,7 @@ public:
     void commitRename()
     {
         if (! nameEd.isVisible()) return;
+        azgate::track ("rename");
         nameEd.setVisible (false);
         if (renameKind == 0) renamePad (renameIdx, nameEd.getText()); else renameBus (renameIdx, nameEd.getText());
         grabKeyboardFocus();
@@ -1697,6 +1724,8 @@ public:
         if (const int p = padAt (e.position); p >= 0)
         {
             sel = p; refresh();
+            if (! azgate::padAllowed (p)) { azgate::allow ("pads_9_20"); return; }
+            azgate::trackT ("pad_play");
             const int pv = juce::jlimit (40, 127, (int) (127 - (e.position.y - padRect (p).getY()) * 0.6f));
             if (e.mods.isPopupMenu()) padMenu (p);
             else
@@ -1710,6 +1739,7 @@ public:
         {
             plugin.edit.getUndoManager().beginNewTransaction ("AZ BEAT lane");
             if (e.mods.isAltDown()) { for (int st = 0; st < plugin.length(); ++st) plugin.setLane (sel, lane, st, beat::laneDef[lane], plugin.um()); repaint(); return; }
+            azgate::trackT ("lane_edit");
             dragMode = 4; lastLaneStep = -1; mouseDrag (e); return;
         }
         int p, s;
@@ -1719,6 +1749,7 @@ public:
             if (e.mods.isPopupMenu()) { rowMenu (p); return; }
             if (e.mods.isShiftDown()) { plugin.setRatchet (p, s, plugin.stepRatchet (p, s) % 4 + 1); if (plugin.stepVel (p, s) == 0) plugin.setStep (p, s, 100); repaint(); return; }
             const int v = plugin.stepVel (p, s);
+            azgate::trackT ("seq_edit");
             paintOn = v == 0; dragP = p; dragS = s; dragVel = v > 0 ? v : 100; dragMode = 1;
             plugin.edit.getUndoManager().beginNewTransaction ("AZ BEAT step");
             plugin.setStep (p, s, paintOn ? 100 : 0, plugin.um());
@@ -1760,6 +1791,7 @@ public:
             if (const int n = envNodeAt (e.position); n >= 0)
             {
                 plugin.edit.getUndoManager().beginNewTransaction ("AZ BEAT envelope");
+                azgate::trackT ("env_edit");
                 dragMode = 5; dragNode = n; return;
             }
         }
@@ -1954,7 +1986,9 @@ public:
         int p = padAt ({ (float) x, (float) y });
         if (p < 0) { int pp, s; if (cellAt ({ (float) x, (float) y }, pp, s)) p = pp; }
         if (p < 0 && waveArea().contains ((float) x, (float) y)) p = sel;
-        if (p < 0 && files.size() == 1) { doSlice (juce::File (files[0])); return; }   // bo'sh joyga: loopni bo'lish
+        if (p < 0 && files.size() == 1) { AZ_GATE ("slice"); doSlice (juce::File (files[0])); return; }   // bo'sh joyga: loopni bo'lish
+        AZ_GATE ("sample_load");
+        azgate::track ("sample_drop");
         if (p < 0) p = sel;
         for (auto& f : files) { if (p >= beat::numPads) break; plugin.loadSample (p++, juce::File (f)); }
         sel = juce::jlimit (0, beat::numPads - 1, p - 1); refresh();
@@ -2043,6 +2077,7 @@ public:
     }
     void patternToMidi()
     {
+        AZ_GATE ("pattern_midi");
         const auto src = writePatternMidi();
         chooseFile (U ("Patternni MIDI fayl qilib saqlash"), "*.mid", true, [this, src] (juce::File f)
         {
@@ -2139,7 +2174,7 @@ private:
         {
             const juce::String c (U (beat::styles[i].cat));
             if (! order.contains (c)) order.add (c);
-            cats[c].addItem (i + 1, juce::String (beat::styles[i].name) + "   (" + beat::meters[beat::styles[i].meter].name + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (beat::styles[i].bpm) + " BPM)");
+            cats[c].addItem (i + 1, juce::String (beat::styles[i].name) + (azgate::styleAllowed (i) ? "" : "  [PRO]") + "   (" + beat::meters[beat::styles[i].meter].name + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (beat::styles[i].bpm) + " BPM)");
         }
         for (auto& c : order) m.addSubMenu (c, cats[c]);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [this] (int r) { if (r > 0) applyStyleUI (r - 1); });
@@ -2147,6 +2182,8 @@ private:
 public:
     void applyStyleUI (int i)
     {
+        if (! azgate::styleAllowed (i)) { azgate::allow ("style"); refresh(); return; }
+        azgate::track ("style");
         plugin.edit.getUndoManager().beginNewTransaction ("AZ BEAT ritm");
         plugin.applyStyle (i, plugin.um()); marioBase = {}; marioSeed = 0;
         info = U ("Ritm: ") + beat::styles[i].name + U (" \xc2\xb7 tavsiya tempi ") + juce::String (beat::styles[i].bpm) + " BPM";
@@ -2202,6 +2239,8 @@ public:
     void marioApplyCurrent() { if (marioSeed == 0 && ! marioBase.isValid()) marioGenerate (1); marioBase = {}; marioSeed = 0; info = U ("M.A.R.I.O.: variant qabul qilindi"); refresh(); }
     void clickSlot (int i)
     {
+        if (! azgate::slotAllowed (i)) { azgate::allow ("slots"); updateSlotButtons(); return; }
+        azgate::track ("slot");
         const int sync = (int) plugin.state.getProperty ("patSync", 2);
         if (plugin.playStep.load() >= 0 && sync != 0) { plugin.pendingSlot = i; info = U ("Pattern ") + juce::String (i + 1) + (sync == 2 ? U (" \xe2\x80\x94 keyingi takt boshida") : U (" \xe2\x80\x94 keyingi zarbda")); }
         else { plugin.edit.getUndoManager().beginNewTransaction ("AZ BEAT pattern"); plugin.selectSlot (i, plugin.um()); }
@@ -2211,7 +2250,7 @@ public:
 private:
     void initDrumSeq()
     {
-        header.meterBox.onChange = [this] { plugin.edit.getUndoManager().beginNewTransaction ("AZ BEAT metr"); plugin.setMeter (header.meterBox.getSelectedId() - 1, plugin.bars(), plugin.um()); marioBase = {}; refresh(); };
+        header.meterBox.onChange = [this] { azgate::track ("meter"); plugin.edit.getUndoManager().beginNewTransaction ("AZ BEAT metr"); plugin.setMeter (header.meterBox.getSelectedId() - 1, plugin.bars(), plugin.um()); marioBase = {}; refresh(); };
         header.styleB.onClick = [this] { showStyleMenu (&header.styleB); };
         addAndMakeVisible (dsPreset);
         dsPreset.setTextWhenNothingSelected (U ("Ritm tanlang..."));
@@ -2235,10 +2274,10 @@ private:
         btn (dsLatch, "LATCH", U ("LATCH: trigger notasi qo'yib yuborilsa ham pattern davom etadi"), true);
         btn (dsRec, "#rec", U ("Yozish: ijro paytida urilgan padlar patternga yoziladi"), true);
         dsPlay.getProperties().set ("accent", (juce::int64) 0xff3ddc97); dsRec.getProperties().set ("accent", (juce::int64) 0xffff3347);
-        dsPlay.onClick = [this] { plugin.edit.getTransport().play (false); };
+        dsPlay.onClick = [this] { azgate::track ("internal_play"); plugin.edit.getTransport().play (false); };
         dsStop.onClick = [this] { plugin.edit.getTransport().stop (false, false); };
-        dsLatch.onClick = [this] { plugin.state.setProperty ("latch", dsLatch.getToggleState(), plugin.um()); };
-        dsRec.onClick = [this] { plugin.recArm = dsRec.getToggleState(); };
+        dsLatch.onClick = [this] { azgate::track ("latch"); plugin.state.setProperty ("latch", dsLatch.getToggleState(), plugin.um()); };
+        dsRec.onClick = [this] { azgate::track ("rec"); plugin.recArm = dsRec.getToggleState(); };
         addAndMakeVisible (dsNoteRange); dsNoteRange.addItem (U ("Trigger pattern (C0\xe2\x80\x93" "B0)"), 2); dsNoteRange.addItem (U ("Trigger o'chiq"), 1);
         dsNoteRange.setTooltip (U ("NOTE RANGE: MIDI klaviaturada C0..B0 notalari 1..12 patternlarni tanlaydi"));
         dsNoteRange.onChange = [this] { plugin.state.setProperty ("trigMode", dsNoteRange.getSelectedId() == 2, plugin.um()); };
@@ -2266,9 +2305,9 @@ private:
         btn (marioPrev, juce::String::fromUTF8 ("\xe2\x97\x80"), U ("Oldingi variant"), false); btn (marioNext, juce::String::fromUTF8 ("\xe2\x96\xb6"), U ("Keyingi variant"), false);
         btn (marioApply, "APPLY", U ("Variantni qabul qilish (yangi asos)"), false);
         marioApply.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff4ad6ff).withAlpha (0.3f));
-        marioPrev.onClick = [this] { marioGenerate (marioSeed - 1); };
-        marioNext.onClick = [this] { marioGenerate (marioSeed + 1); };
-        marioApply.onClick = [this] { marioApplyCurrent(); };
+        marioPrev.onClick = [this] { AZ_GATE ("mario"); marioGenerate (marioSeed - 1); };
+        marioNext.onClick = [this] { AZ_GATE ("mario"); marioGenerate (marioSeed + 1); };
+        marioApply.onClick = [this] { AZ_GATE ("mario"); marioApplyCurrent(); };
         addAndMakeVisible (marioTarget);
         const char* tg[] = { "Hammasi", "Steplar", "Velocity", "Ratchet", "Lane'lar", "Tanlangan pad" };
         for (int i = 0; i < 6; ++i) marioTarget.addItem (U (tg[i]), i + 1);
@@ -2281,8 +2320,8 @@ private:
             b->onClick = [this, i] { clickSlot (i); };
         }
         btn (patCopy, "COPY", U ("Patternni nusxalash"), false); btn (patPaste, "PASTE", U ("Nusxani joriy slotga qo'yish"), false); btn (patClear, "CLEAR", U ("Joriy patternni tozalash"), false);
-        patCopy.onClick = [this] { patClipboard = plugin.capturePattern(); info = U ("Pattern nusxalandi"); repaint(); };
-        patPaste.onClick = [this] { if (patClipboard.isValid()) { plugin.edit.getUndoManager().beginNewTransaction ("AZ BEAT paste"); plugin.applyPattern (patClipboard, plugin.um()); marioBase = {}; refresh(); } };
+        patCopy.onClick = [this] { azgate::track ("pattern_copy"); patClipboard = plugin.capturePattern(); info = U ("Pattern nusxalandi"); repaint(); };
+        patPaste.onClick = [this] { azgate::track ("pattern_paste"); if (patClipboard.isValid()) { plugin.edit.getUndoManager().beginNewTransaction ("AZ BEAT paste"); plugin.applyPattern (patClipboard, plugin.um()); marioBase = {}; refresh(); } };
         patClear.onClick = [this]
         {
             plugin.edit.getUndoManager().beginNewTransaction ("AZ BEAT clear");

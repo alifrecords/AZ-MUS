@@ -4,10 +4,12 @@
 //  · 20 pad (C1 = pad 1), step-sekvenser DAW tempi va pozitsiyasiga sinxron
 //  · DAW to'xtab turganda plagin ichidagi ▶ bilan patternni o'zi chaladi
 //  · Holat (kit, patternlar, 12 slot) DAW loyihasi bilan birga saqlanadi
+//  · DEMO / PRO oylik obuna (AzService): to'lov sahifasi, avtomatik faollashtirish, statistika, fikr
 // =============================================================================
 #define AZ_BEAT_PLUGIN 1
 #include "PluginShim.h"
 #include "Beat.h"
+#include "AzAccount.h"
 
 namespace azplug
 {
@@ -135,6 +137,7 @@ public:
         }
     }
 
+    juce::SharedResourcePointer<AzService> service;   // obuna, statistika (birinchi bo'lib yaratiladi)
     te::Edit edit;
     std::unique_ptr<AzBeatPlugin> plugin;
     double uiScale = 0.8;
@@ -171,6 +174,7 @@ struct MidiDragChip : public juce::Component, public juce::SettableTooltipClient
     {
         if (dragging || e.getDistanceFromDragStart() < 4 || ! makeFile) return;
         dragging = true;
+        if (! azgate::allow ("midi_drag")) return;
         const auto f = makeFile();
         juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this, [this] { dragging = false; });
     }
@@ -178,7 +182,7 @@ struct MidiDragChip : public juce::Component, public juce::SettableTooltipClient
 };
 
 // =============================================================================  muharrir: tepa panel + AZ BEAT oynasi (masshtablanadi)
-class AzBeatEditorWindow : public juce::AudioProcessorEditor, private juce::Timer
+class AzBeatEditorWindow : public juce::AudioProcessorEditor, private juce::Timer, private AzService::Listener
 {
 public:
     static constexpr int barH = 36;
@@ -191,13 +195,24 @@ public:
         midiChip.makeFile = [this] { return content ? content->writePatternMidi() : juce::File(); };
         for (auto* b : { &zOut, &zIn, &zPct }) { addAndMakeVisible (b); b->getProperties().set ("radius", 5.0f); b->setWantsKeyboardFocus (false); }
         zOut.setButtonText ("-"); zIn.setButtonText ("+");
-        zOut.onClick = [this] { setScale (scale - 0.1); };
-        zIn.onClick  = [this] { setScale (scale + 0.1); };
+        zOut.onClick = [this] { azgate::track ("zoom"); setScale (scale - 0.1); };
+        zIn.onClick  = [this] { azgate::track ("zoom"); setScale (scale + 0.1); };
         zPct.onClick = [this]
         {
             juce::PopupMenu m; for (int pc : { 60, 70, 80, 90, 100, 110, 125 }) m.addItem (pc, juce::String (pc) + "%", true, std::abs (scale * 100 - pc) < 1);
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&zPct), [this] (int r) { if (r > 0) setScale (r / 100.0); });
         };
+        addAndMakeVisible (licB); licB.getProperties().set ("radius", 5.0f); licB.setWantsKeyboardFocus (false);
+        licB.onClick = [this] { azgate::track ("account_open"); showAccount ({}); };
+        updateLicButton();
+        addChildComponent (toastL);
+        toastL.setJustificationType (juce::Justification::centred);
+        toastL.setFont (az::font (12.5f, 700));
+        toastL.setColour (juce::Label::backgroundColourId, juce::Colour (0xff10241c));
+        toastL.setColour (juce::Label::outlineColourId, green.withAlpha (0.7f));
+        toastL.setColour (juce::Label::textColourId, green);
+        proc.service->addListener (this);
+        proc.service->editorOpened();
         setResizable (true, true);
         setResizeLimits ((int) (contentW * 0.5), (int) (contentH * 0.5) + barH, (int) (contentW * 1.5), (int) (contentH * 1.5) + barH);
         scale = juce::jlimit (0.5, 1.5, proc.uiScale);
@@ -208,6 +223,9 @@ public:
     ~AzBeatEditorWindow() override
     {
         stopTimer();
+        proc.service->removeListener (this);
+        proc.service->editorClosed();
+        account.reset();
         content.reset();
         if (--openEditors() == 0) juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
         setLookAndFeel (nullptr);
@@ -238,6 +256,7 @@ public:
         zPct.setBounds (bar.removeFromRight (48)); bar.removeFromRight (2);
         zOut.setBounds (bar.removeFromRight (24)); bar.removeFromRight (10);
         midiChip.setBounds (bar.removeFromRight (70)); bar.removeFromRight (10);
+        licB.setBounds (bar.removeFromRight (66)); bar.removeFromRight (8);
         statusR = bar.removeFromRight (150); bar.removeFromRight (8);
         if (header != nullptr) header->setBounds (bar);
         zPct.setButtonText (juce::String (juce::roundToInt (scale * 100)) + "%");
@@ -246,6 +265,7 @@ public:
             content->setTransform (juce::AffineTransform::scale ((float) scale).translated (0.0f, (float) barH));
             content->setBounds (0, 0, contentW, contentH);
         }
+        if (account) account->setBounds (getLocalBounds());
     }
 
 private:
@@ -264,17 +284,55 @@ private:
         if (header != nullptr) addAndMakeVisible (header);
         resized();
     }
+    // ---- obuna (AzService::Listener)
+    void serviceChanged() override { updateLicButton(); if (account) account->refresh(); if (content) content->repaint(); }
+    void showPaywall (const juce::String& f) override { showAccount (f); }
+    bool ownsComponent (juce::Component* c) override { return c == this || isParentOf (c); }
+    void toast (const juce::String& t) override
+    {
+        toastUntil = juce::Time::getMillisecondCounter() + 6000;
+        toastL.setText (t, juce::dontSendNotification);
+        toastL.setBounds (getLocalBounds().withTrimmedTop (barH + 6).removeFromTop (32).withSizeKeepingCentre (juce::jmin (540, getWidth() - 40), 32));
+        toastL.setVisible (true); toastL.toFront (false);
+        if (account) account->refresh();
+    }
+    void showAccount (const juce::String& feature)
+    {
+        if (! account)
+        {
+            account = std::make_unique<AzAccountOverlay> (*proc.service);
+            account->onClose = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<AzBeatEditorWindow> (this)] { if (auto* w = safe.getComponent()) { w->account.reset(); w->repaint(); } }); };
+            addAndMakeVisible (*account);
+        }
+        account->setFeature (feature);
+        account->setBounds (getLocalBounds());
+        account->resized();
+        account->toFront (true);
+        proc.service->refreshOnline (false);
+    }
+    void updateLicButton()
+    {
+        const bool p = proc.service->current().isPro();
+        licB.setButtonText (p ? "PRO" : "DEMO");
+        licB.setToggleState (true, juce::dontSendNotification);   // AZ LookAndFeel: "yoqilgan" holatda rang beriladi
+        licB.setColour (juce::TextButton::buttonOnColourId, p ? green : yellow);
+        licB.setColour (juce::TextButton::textColourOnId, p ? green : juce::Colour (0xffffd88a));
+        licB.setTooltip (p ? juce::String::fromUTF8 ("PRO obuna â akkaunt") : juce::String::fromUTF8 ("DEMO rejim â PRO obuna olish"));
+    }
+
     void setScale (double s) { scale = juce::jlimit (0.5, 1.5, s); applySize(); }
     void applySize() { setSize ((int) std::round (contentW * scale), (int) std::round (contentH * scale) + barH); }
     void timerCallback() override
     {
         if (const int v = proc.stateVersion.load(); v != lastVersion) { lastVersion = v; buildContent(); }   // DAW loyihasi yuklandi
         repaint (statusR);
+        if (toastL.isVisible() && juce::Time::getMillisecondCounter() > toastUntil) toastL.setVisible (false);
     }
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k.getModifiers().isCommandDown() && k.getKeyCode() == 'Z')
         {
+            azgate::track ("undo");
             if (k.getModifiers().isShiftDown()) proc.edit.getUndoManager().redo(); else proc.edit.getUndoManager().undo();
             if (content) content->refresh();
             return true;
@@ -287,7 +345,9 @@ private:
     std::unique_ptr<BeatEditor> content;
     juce::Component* header = nullptr;
     MidiDragChip midiChip;
-    juce::TextButton zOut, zIn, zPct;
+    juce::TextButton zOut, zIn, zPct, licB;
+    std::unique_ptr<AzAccountOverlay> account;
+    juce::Label toastL; juce::uint32 toastUntil = 0;
     juce::Rectangle<int> statusR;
     int contentW = 1240, contentH = 1136, lastVersion = 0;
     double scale = 0.8;

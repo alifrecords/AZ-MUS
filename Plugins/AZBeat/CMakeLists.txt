@@ -4,7 +4,7 @@
 #  JUCE: -DJUCE_DIR=<yo'l> yoki ./JUCE papkasi (CI avtomatik yuklaydi)
 # =============================================================================
 cmake_minimum_required(VERSION 3.22)
-project(AZBEAT VERSION 1.0.0)
+project(AZBEAT VERSION 1.1.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -50,6 +50,9 @@ juce_add_binary_data(AZBEATData SOURCES
     ${AZMUS_ROOT}/Resources/InterRegular.otf ${AZMUS_ROOT}/Resources/InterMedium.otf
     ${AZMUS_ROOT}/Resources/InterSemiBold.otf ${AZMUS_ROOT}/Resources/InterBold.otf)
 
+# litsenziya ochiq kaliti (AZ-Beats repodagi config/license_public_key.txt; CI har yig'ishda yangilaydi)
+juce_add_binary_data(AZBEATKeyData HEADER_NAME AzKeyData.h NAMESPACE AZBEATKey SOURCES Resources/license_public_key.txt)
+
 target_sources(AZBEAT PRIVATE Source/PluginProcessor.cpp)
 target_include_directories(AZBEAT PRIVATE Source ${AZMUS_ROOT}/Source)
 
@@ -63,5 +66,5 @@ target_compile_definitions(AZBEAT PUBLIC
     JUCE_MODAL_LOOPS_PERMITTED=1)
 
 target_link_libraries(AZBEAT
-    PRIVATE AZBEATData juce::juce_audio_utils juce::juce_dsp
+    PRIVATE AZBEATData AZBEATKeyData juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
