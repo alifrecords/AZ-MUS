@@ -112,6 +112,7 @@ struct Snapshot
     bool seqOn = true, anySolo = false; int length = 16, rate = 0; float swing = 0, master = 1;
     int meter = 0, grooveType = 0; float groove = 0, simplify = 0, speed = 1; bool trigMode = false, latch = true;
     float busGain[numBuses] { 1, 1, 1, 1 }, fxReturn = 0.35f;
+    float width = 1; bool bassMono = false;                                    // master imager
 };
 
 // ---------------------------------------------------------------- standart kit (sintez qilingan, birinchi ishga tushishda)
@@ -237,6 +238,7 @@ public:
         outRate = info.sampleRate > 0 ? info.sampleRate : 48000.0; for (auto& v : voices) v.active = false;
         busBuf.setSize (12, juce::jmax (8192, info.blockSizeSamples * 2), false, false, true);
         reverb.setSampleRate (outRate);
+        bassA = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * 120.0f / (float) outRate); sideLp = 0;
         juce::Reverb::Parameters rp; rp.roomSize = 0.62f; rp.damping = 0.45f; rp.wetLevel = 1.0f; rp.dryLevel = 0.0f; rp.width = 1.0f; reverb.setParameters (rp); reverb.reset();
     }
     void deinitialise() override {}
@@ -625,6 +627,8 @@ private:
         s->trigMode = (bool) state.getProperty ("trigMode", false); s->latch = (bool) state.getProperty ("latch", true);
         s->swing = juce::jlimit (0.0f, 0.75f, (float) (double) state["swing"]);
         s->master = juce::Decibels::decibelsToGain ((float) (double) state["master"]);
+        s->width = (float) juce::jlimit (0.0, 2.0, (double) state.getProperty ("mWidth", 1.0));
+        s->bassMono = (bool) state.getProperty ("mBassMono", false);
         for (int b = 0; b < beat::numBuses; ++b) s->busGain[b] = juce::Decibels::decibelsToGain ((float) (double) state.getProperty ("bus" + juce::String (b + 1), 0.0), -80.0f);
         s->fxReturn = juce::Decibels::decibelsToGain ((float) (double) state.getProperty ("fxReturn", -6.0), -80.0f);
         for (int i = 0; i < beat::numPads; ++i)
@@ -854,7 +858,42 @@ private:
             }
             busPeak[bi] = juce::jmax (pk, busPeak[bi].load() * 0.92f);
         }
+        // ---- Master imager: stereo kenglik (M/S), BASS MONO (120 Hz dan past — mono), tahlil (goniometr, korrelyatsiya)
+        if (R != nullptr)
+        {
+            const float w = sn.width; const bool bm = sn.bassMono;
+            double sLR = 0, sLL = 0, sRR = 0, sM = 0, sS = 0;
+            int wp = scopeW.load (std::memory_order_relaxed);
+            for (int i = 0; i < n; ++i)
+            {
+                const float m = 0.5f * (L[i] + R[i]); float sd = 0.5f * (L[i] - R[i]);
+                if (bm) { sideLp += bassA * (sd - sideLp); sd -= sideLp; }
+                sd *= w;
+                const float l = m + sd, r = m - sd;
+                L[i] = l; R[i] = r;
+                sLR += (double) l * r; sLL += (double) l * l; sRR += (double) r * r; sM += (double) m * m; sS += (double) sd * sd;
+                if ((++scopeDecim & 1) == 0)
+                {
+                    scopeL[(size_t) (wp & (scopeN - 1))].store (l, std::memory_order_relaxed);
+                    scopeR[(size_t) (wp & (scopeN - 1))].store (r, std::memory_order_relaxed);
+                    ++wp;
+                }
+            }
+            scopeW.store (wp, std::memory_order_release);
+            if (const double den = std::sqrt (sLL * sRR); den > 1e-9)
+                imgCorr = imgCorr.load() * 0.85f + 0.15f * (float) (sLR / den);
+            if (sM + sS > 1e-9) imgSide = imgSide.load() * 0.85f + 0.15f * (float) (sS / (sM + sS));
+            if (! juce::approximatelyEqual (sideLp, sideLp)) sideLp = 0;   // NaN himoyasi
+        }
     }
+public:
+    // master imager tahlili (UI o'qiydi)
+    static constexpr int scopeN = 1024;
+    std::array<std::atomic<float>, scopeN> scopeL {}, scopeR {};
+    std::atomic<int> scopeW { 0 };
+    std::atomic<float> imgCorr { 1.0f }, imgSide { 0.0f };
+private:
+    float bassA = 0.015f, sideLp = 0; unsigned scopeDecim = 0;
 public:
     std::atomic<float> padPeak[beat::numPads] {};         // har pad chiqishi (mikser metrlari)
     std::atomic<float> padPos[beat::numPads] {};          // pad'ning hozir chalinayotgan joyi (0..1), -1 = jim
@@ -995,7 +1034,7 @@ public:
             {
                 plugin.pad (p).setProperty ("gain", padF[p].getValue(), plugin.um());
                 if (p == sel) gainK.setValue (padF[p].getValue(), juce::dontSendNotification);
-                repaint (mixPanel().toNearestInt());
+                repaintNat (mixPanel());
             };
             f.onDragStart = [this, p] { azgate::trackT ("mixer"); if (sel != p) { sel = p; refresh(); } };
         }
@@ -1051,13 +1090,39 @@ public:
         holdK.textFromValueFunction = envDecK.textFromValueFunction = atkK.textFromValueFunction;
         for (auto* k : { &atkK, &decK, &holdK, &envDecK }) k->setTextValueSuffix ({});
         initDrumSeq();
+        // ---- Master imager (kenglik + BASS MONO) va "Lupa"
+        knob (widthK, 0, 200, 1, "%"); widthK.setDoubleClickReturnValue (true, 100);
+        widthK.setTooltip (U ("Master stereo kengligi: 0% = mono, 100% = asl holat, 200% = keng. Ikki marta bosish: 100%"));
+        widthK.onValueChange = [this] { plugin.state.setProperty ("mWidth", widthK.getValue() / 100.0, plugin.um()); };
+        addAndMakeVisible (bassMonoB); bassMonoB.setButtonText ("BASS MONO"); bassMonoB.setClickingTogglesState (true);
+        bassMonoB.getProperties().set ("radius", 4.0f); bassMonoB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4ad6ff).withAlpha (0.4f));
+        bassMonoB.setTooltip (U ("120 Hz dan past chastotalarni mono qilish (kick va bas markazda, klubda ham barqaror)"));
+        bassMonoB.onClick = [this] { azgate::track ("imager_bassmono"); plugin.state.setProperty ("mBassMono", bassMonoB.getToggleState(), plugin.um()); };
+        addAndMakeVisible (lupaB); lupaB.setClickingTogglesState (true); lupaB.getProperties().set ("radius", 5.0f);
+        lupaB.setButtonText (U ("Lupa")); lupaB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4ad6ff).withAlpha (0.35f));
+        lupaB.setTooltip (U ("Lupa: sichqoncha bo'lim ustiga borganda bo'lim yaqinlashadi (kattalashadi), ketganda joyiga qaytadi"));
+        lupaB.setToggleState ((bool) plugin.state.getProperty ("uiLupa", true), juce::dontSendNotification);
+        lupaB.onClick = [this] { plugin.state.setProperty ("uiLupa", lupaB.getToggleState(), nullptr); };
+        {
+            const char* titles[numSecs] = { "PAD \xc2\xb7 SAMPLE", "PAD SOZLAMALARI \xc2\xb7 MASTER IMAGER", "PITCH ENVELOPE", "FILTER / EQ", "AMP ENVELOPE", "DRUM-SEQ", "MIKSER" };
+            const int mask = (int) plugin.state.getProperty ("uiCollapsed", 0);
+            for (int i = 0; i < numSecs; ++i)
+            {
+                auto* sc = secs.add (new Section (*this, i, U (titles[i])));
+                sc->collapsed = (mask >> i) & 1;
+                addAndMakeVisible (sc);
+            }
+        }
         refresh();
-        setSize (defaultW, defaultH);
+        setSize (defaultW, sectionsHeight());
+        lupaTimer.startTimerHz (60);
         startTimerHz (30);
     }
     ~BeatEditor() override
     {
-        stopTimer();
+        stopTimer(); lupaTimer.stopTimer();
+        for (auto* c : { (juce::Component*) &nameEd }) if (auto* pp = c->getParentComponent()) pp->removeChildComponent (c);
+        for (auto& m : managed) if (auto* pp = m.first->getParentComponent()) pp->removeChildComponent (m.first);
         if (auto* pp = header.getParentComponent()) pp->removeChildComponent (&header);   // oyna paneli bizdan keyin o'chadi
     }
     juce::Component* frameHeader() override { return &header; }
@@ -1080,6 +1145,8 @@ public:
         rateBox.setSelectedId ((int) plugin.state["rate"] + 1, juce::dontSendNotification);
         swingK.setValue ((double) plugin.state["swing"] * 100.0, juce::dontSendNotification);
         masterK.setValue ((double) plugin.state["master"], juce::dontSendNotification);
+        widthK.setValue ((double) plugin.state.getProperty ("mWidth", 1.0) * 100.0, juce::dontSendNotification);
+        bassMonoB.setToggleState ((bool) plugin.state.getProperty ("mBassMono", false), juce::dontSendNotification);
         for (int b = 0; b < beat::numBuses; ++b) busF[b].setValue ((double) plugin.state.getProperty ("bus" + juce::String (b + 1), 0.0), juce::dontSendNotification);
         fxF.setValue ((double) plugin.state.getProperty ("fxReturn", -6.0), juce::dontSendNotification);
         for (int p = 0; p < beat::numPads; ++p) padF[p].setValue ((double) plugin.pad (p)["gain"], juce::dontSendNotification);
@@ -1150,6 +1217,7 @@ private:
         seqB.setBounds (top.removeFromLeft (52)); top.removeFromLeft (4); lenBox.setBounds (top.removeFromLeft (88)); top.removeFromLeft (4);
         rateBox.setBounds (top.removeFromLeft (70)); top.removeFromLeft (4); clearB.setBounds (top.removeFromLeft (76)); top.removeFromLeft (4);
         humanB.setBounds (top.removeFromLeft (86));
+        lupaB.setBounds (top.removeFromRight (70));
         // Nerve lane tablari
         {
             int x = 340; const int w = (int) ((getWidth() - 356 - 7 * 4) / 8);
@@ -1160,6 +1228,7 @@ private:
         int x = 620;
         for (auto* k : { &gainK, &panK, &tuneK, &fineK, &dlyK }) { k->setBounds (x, y + 6, 58, 78); x += 64; }
         swingK.setBounds (getWidth() - 82, y + 6, 64, 78);
+        { auto ir = imagerRect(); widthK.setBounds ((int) ir.getX() + 112, (int) ir.getY() + 14, 76, 64); bassMonoB.setBounds ((int) ir.getX() + 106, (int) ir.getY() + 96, 88, 14); }
         x = 620;
         loadSmpB.setBounds (x, 568, 90, 26); revB.setBounds (x + 96, 568, 80, 26); syncB.setBounds (x + 182, 568, 62, 26);
         chokeBox.setBounds (x + 250, 568, 96, 26); muteB.setBounds (x + 352, 568, 30, 26); soloB.setBounds (x + 386, 568, 30, 26);
@@ -1192,6 +1261,7 @@ private:
             fx = fp.getX() + 8; const int kw = (fp.getWidth() - 16) / 3;
             for (auto* k : { &fCutK, &fResK, &fGainK }) { k->setBounds (fx + (kw - 66) / 2, fp.getY() + 136, 66, 80); fx += kw; }
         }
+        layoutSections();
     }
 
     void paint (juce::Graphics& g) override
@@ -1281,6 +1351,29 @@ private:
         label (g, lane < 0 ? U ("Bosish: qo'yish/olish \xc2\xb7 vertikal sudrash yoki g'ildirak: velocity \xc2\xb7 Shift+bosish: ratchet \xc2\xb7 o'ng tugma: qatorni to'ldirish")
                            : U ("Lane: Pad ") + String (sel + 1) + U (" \xc2\xb7 chizib sudrang \xc2\xb7 g'ildirak: qiymat \xc2\xb1 \xc2\xb7 ikki marta bosish: standart qiymat \xc2\xb7 Alt+bosish: butun lane'ni tiklash"),
                { ga.getX(), ga.getBottom() + 4, ga.getWidth(), 14 }, 9, dim2, Justification::centredLeft, 400);
+        if (dropHint >= 0) { g.setColour (Colours::white.withAlpha (0.8f)); g.drawRoundedRectangle (padRect (dropHint), 10, 2.5f); }
+        if (info.isNotEmpty()) label (g, info, { 16, (float) getHeight() - 24, (float) getWidth() - 32, 18 }, 10, silver, Justification::centredLeft, 500);
+        label (g, U ("MIDI: C1 (36) = Pad 1 \xe2\x80\xa6 G2 (55) = Pad 20"), { 16, (float) getHeight() - 24, (float) getWidth() - 32, 18 }, 9, dim2, Justification::centredRight, 400);
+    }
+
+    // ---------------------------------------------------------------- bo'limlar chizmasi (tabiiy koordinatalarda)
+    void paintSection (int id, juce::Graphics& g)
+    {
+        switch (id)
+        {
+            case secWave:   paintWaveSec (g); break;
+            case secKnobs:  paintKnobsSec (g); break;
+            case secPitch:  paintPitchEnv (g); break;
+            case secFilter: paintFilter (g); break;
+            case secAmp:    paintAmpEnv (g); break;
+            case secDs:     paintDrumSeq (g); break;
+            case secMix:    paintMixer (g); break;
+            default: break;
+        }
+    }
+    void paintWaveSec (juce::Graphics& g)
+    {
+        using namespace juce;
         // tanlangan pad: to'lqin + start/end + playhead
         auto wa = waveArea();
         caps (g, "PAD " + String (sel + 1) + String::fromUTF8 ("  \xc2\xb7  ") + plugin.pad (sel)["name"].toString(), { wa.getX() + 64, wa.getY() - 18, 240, 12 }, 8.5f, beatColour (sel));
@@ -1320,16 +1413,70 @@ private:
             }
         }
         else label (g, U ("Sample yo'q \xe2\x80\x94 media brauzerdan sudrab tashlang yoki \"Sample...\""), wa, 10.5f, dim, Justification::centred, 500);
+    }
+    void paintKnobsSec (juce::Graphics& g)
+    {
+        using namespace juce;
         const char* kn[] = { "GAIN", "PAN", "TUNE", "FINE", "DELAY" };
         int x = 620; for (auto* n : kn) { caps (g, n, { (float) x, 458, 58, 10 }, 8, n[1] == 'E' && n[2] == 'L' ? Colour (0xff4ad6ff) : dim, Justification::centred); x += 64; }
         caps (g, "SWING", { (float) getWidth() - 82, 458, 64, 10 }, 8, dim, Justification::centred);
         g.setColour (Colours::white.withAlpha (0.06f)); g.drawVerticalLine (getWidth() - 92, 456, 560);
-        paintMixer (g); paintPitchEnv (g); paintFilter (g); paintAmpEnv (g); paintDrumSeq (g);
-        if (dropHint >= 0) { g.setColour (Colours::white.withAlpha (0.8f)); g.drawRoundedRectangle (padRect (dropHint), 10, 2.5f); }
-        if (info.isNotEmpty()) label (g, info, { 16, (float) getHeight() - 24, (float) getWidth() - 32, 18 }, 10, silver, Justification::centredLeft, 500);
-        label (g, U ("MIDI: C1 (36) = Pad 1 \xe2\x80\xa6 G2 (55) = Pad 20"), { 16, (float) getHeight() - 24, (float) getWidth() - 32, 18 }, 9, dim2, Justification::centredRight, 400);
+        paintImager (g);
     }
-
+    juce::Rectangle<float> imagerRect() const { return { 942, 452, 200, 112 }; }
+    void paintImager (juce::Graphics& g)
+    {
+        using namespace juce;
+        auto ir = imagerRect();
+        g.setColour (Colours::white.withAlpha (0.025f)); g.fillRoundedRectangle (ir, 7);
+        g.setColour (Colours::white.withAlpha (0.08f)); g.drawRoundedRectangle (ir.reduced (0.5f), 7, 1.0f);
+        caps (g, "MASTER IMAGER", { ir.getX() + 8, ir.getY() + 4, 110, 10 }, 7.5f, Colour (0xff4ad6ff));
+        // goniometr (vektorskop): M — vertikal, S — gorizontal
+        auto sc = Rectangle<float> (ir.getX() + 6, ir.getY() + 16, 92, 92);
+        g.setColour (Colour (0xff09080b)); g.fillRoundedRectangle (sc, 6);
+        const auto c = sc.getCentre(); const float rad = sc.getWidth() * 0.46f;
+        g.setColour (Colours::white.withAlpha (0.07f));
+        g.drawLine (c.x, sc.getY() + 3, c.x, sc.getBottom() - 3, 1.0f); g.drawLine (sc.getX() + 3, c.y, sc.getRight() - 3, c.y, 1.0f);
+        g.drawLine (c.x - rad * 0.7f, c.y - rad * 0.7f, c.x + rad * 0.7f, c.y + rad * 0.7f, 1.0f);
+        g.drawLine (c.x + rad * 0.7f, c.y - rad * 0.7f, c.x - rad * 0.7f, c.y + rad * 0.7f, 1.0f);
+        g.drawEllipse (Rectangle<float> (rad * 2, rad * 2).withCentre (c), 1.0f);
+        label (g, "L", { sc.getX() + 4, sc.getY() + 3, 10, 9 }, 7, dim2, Justification::centredLeft, 700);
+        label (g, "R", { sc.getRight() - 13, sc.getY() + 3, 10, 9 }, 7, dim2, Justification::centredRight, 700);
+        label (g, "M", { c.x - 5, sc.getY() + 2, 10, 9 }, 7, dim2, Justification::centred, 700);
+        constexpr int N = 640; const int w = plugin.scopeW.load (std::memory_order_acquire);
+        float pk = 1e-4f;
+        for (int i = 0; i < N; ++i)
+        {
+            const auto k = (size_t) ((w - 1 - i) & (AzBeatPlugin::scopeN - 1));
+            pk = jmax (pk, std::abs (plugin.scopeL[k].load (std::memory_order_relaxed)), std::abs (plugin.scopeR[k].load (std::memory_order_relaxed)));
+        }
+        scopeGain = jmax (1.0f, scopeGain * 0.9f + 0.1f * (0.9f / pk));      // avtomatik masshtab (jimlikda shovqin kattalashmaydi)
+        scopeGain = jmin (scopeGain, 40.0f);
+        const float sk = rad * 0.7071f * jmin (scopeGain, 1.0f / pk);
+        const auto col = Colour (0xff4ad6ff);
+        for (int i = 0; i < N; ++i)
+        {
+            const auto k = (size_t) ((w - 1 - i) & (AzBeatPlugin::scopeN - 1));
+            const float l = plugin.scopeL[k].load (std::memory_order_relaxed), r = plugin.scopeR[k].load (std::memory_order_relaxed);
+            const float x = c.x + (r - l) * sk, y = c.y - (l + r) * sk;
+            if (! sc.reduced (2).contains (x, y)) continue;
+            g.setColour (col.withAlpha (0.75f * (1.0f - (float) i / N) + 0.08f));
+            g.fillRect (x - 0.6f, y - 0.6f, 1.3f, 1.3f);
+        }
+        // korrelyatsiya: -1 (faza muammosi) .. 0 .. +1 (mono)
+        const float corr = jlimit (-1.0f, 1.0f, plugin.imgCorr.load());
+        auto cb = Rectangle<float> (ir.getX() + 106, ir.getY() + 82, 88, 6);
+        g.setColour (Colours::white.withAlpha (0.08f)); g.fillRoundedRectangle (cb, 3);
+        const float cx = cb.getCentreX(), vx = cb.getX() + (corr + 1.0f) * 0.5f * cb.getWidth();
+        g.setColour (corr < 0 ? red : corr < 0.3f ? yellow : green);
+        g.fillRoundedRectangle (Rectangle<float> (jmin (cx, vx), cb.getY(), jmax (2.0f, std::abs (vx - cx)), cb.getHeight()), 3);
+        g.setColour (Colours::white.withAlpha (0.5f)); g.fillRect (cx - 0.5f, cb.getY() - 1, 1.0f, cb.getHeight() + 2);
+        label (g, "-1", { cb.getX(), cb.getBottom() + 1, 20, 8 }, 6.5f, dim2, Justification::centredLeft, 600);
+        label (g, "KORR " + String (corr, 2), { cb.getX() + 18, cb.getBottom() + 1, cb.getWidth() - 36, 8 }, 6.5f, dim, Justification::centred, 600);
+        label (g, "+1", { cb.getRight() - 20, cb.getBottom() + 1, 20, 8 }, 6.5f, dim2, Justification::centredRight, 600);
+        caps (g, "WIDTH", { ir.getX() + 112, ir.getY() + 4, 76, 10 }, 7.5f, dim, Justification::centred);
+        label (g, "S " + String (roundToInt (plugin.imgSide.load() * 100)) + "%", { ir.getRight() - 40, ir.getY() + 4, 34, 10 }, 7, dim2, Justification::centredRight, 600);
+    }
     // ---------------------------------------------------------------- Nerve lane (katta ustunlar)
     static bool laneBipolar (int l) { return l == beat::lanePitch || l == beat::lanePan; }
     void paintLane (juce::Graphics& g)
@@ -1606,7 +1753,17 @@ private:
     {
         renameKind = kind; renameIdx = index;
         nameEd.setText (kind == 0 ? plugin.pad (index)["name"].toString() : busName (index), juce::dontSendNotification);
-        nameEd.setBounds (r.toNearestInt().withWidth (juce::jmax (140, juce::roundToInt (r.getWidth()))).withHeight (24).constrainedWithin (getLocalBounds()));
+        auto nb = r.toNearestInt().withWidth (juce::jmax (140, juce::roundToInt (r.getWidth()))).withHeight (24);
+        if (auto* sc = secAt (r))
+        {   // bo'lim ichida (mikser): bo'lim bilan birga suriladi / kattalashadi
+            if (nameEd.getParentComponent() != &sc->body) sc->body.addChildComponent (nameEd);
+            nameEd.setBounds ((nb - sc->nat.getPosition()).constrainedWithin (sc->body.getLocalBounds()));
+        }
+        else
+        {
+            if (nameEd.getParentComponent() != this) addChildComponent (nameEd);
+            nameEd.setBounds (nb.constrainedWithin (getLocalBounds()));
+        }
         nameEd.setVisible (true); nameEd.toFront (true); nameEd.grabKeyboardFocus(); nameEd.selectAll();
     }
 public:
@@ -1776,7 +1933,7 @@ public:
                 juce::PopupMenu m; m.addSectionHeader (padName (k) + U (" â chiqish"));
                 m.addItem (1, "Master", true, (int) v.getProperty ("bus", 0) == 0);
                 for (int b = 1; b <= beat::numBuses; ++b) m.addItem (b + 1, busName (b), true, (int) v.getProperty ("bus", 0) == b);
-                m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (stripOut (k).toNearestInt())), [this, k] (int r)
+                m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (natToGlobal (stripOut (k).toNearestInt())), [this, k] (int r)
                 { if (r > 0) { plugin.pad (k).setProperty ("bus", r - 1, plugin.um()); refresh(); } });
                 return;
             }
@@ -1853,7 +2010,7 @@ public:
         const int h = lane >= 0 && laneArea().contains (e.position) ? laneStepAt (e.position) : -1;
         if (h != hoverStep) { hoverStep = h; repaint(); }
         const int hn = waveArea().contains (e.position) ? envNodeAt (e.position) : -1;
-        if (hn != hoverNode) { hoverNode = hn; repaint (waveArea().expanded (4).toNearestInt()); }
+        if (hn != hoverNode) { hoverNode = hn; repaintNat (waveArea().expanded (4)); }
         setMouseCursor (hn >= 0 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
     }
     void mouseDoubleClick (const juce::MouseEvent& e) override
@@ -2138,6 +2295,225 @@ private:
     WSlider gainK, panK, tuneK, fineK, atkK, decK, dlyK, swingK, masterK;
     WSlider busF[beat::numBuses], fxF, peAmtK, peD1K, peBrkK, peD2K, fCutK, fResK, fGainK, holdK, envDecK, susK;
     WSlider padF[beat::numPads];
+    WSlider widthK; juce::TextButton bassMonoB, lupaB;
+    float scopeGain = 1.0f;
+
+    // ================================================================ bo'limlar: yig'ish / ochish va "Lupa" (sichqoncha bilan yaqinlashtirish)
+    // Bo'lim — tuvalning bir qismi: ichidagi boshqaruvlar va chizma tabiiy (to'liq ochiq) koordinatalarda qoladi,
+    // bo'lim esa yig'ilganda pastga suriladi/qisqaradi, sichqoncha kelganda transform bilan silliq kattalashadi.
+    enum SecId { secWave, secKnobs, secPitch, secFilter, secAmp, secDs, secMix, numSecs };
+    static constexpr int secHeaderH = 22;
+    struct Section : public juce::Component
+    {
+        Section (BeatEditor& e, int i, const juce::String& t) : ed (e), id (i), title (t)
+        {
+            addAndMakeVisible (body); body.setInterceptsMouseClicks (false, true);
+            setOpaque (false);
+        }
+        BeatEditor& ed; const int id; juce::String title;
+        juce::Component body;                 // boshqaruvlar shu yerda (yig'ilganda yashiriladi)
+        juce::Rectangle<int> nat;              // tabiiy joy (tuval koordinatalari)
+        bool collapsed = false; float zoom = 1.0f, zoomTarget = 1.0f;
+        juce::Rectangle<int> handleR() const { return collapsed ? getLocalBounds() : juce::Rectangle<int> (getWidth() / 2 - 22, 0, 44, 11); }
+        void resized() override { body.setBounds (0, 0, nat.getWidth(), nat.getHeight()); body.setVisible (! collapsed); }
+        void paint (juce::Graphics& g) override
+        {
+            using namespace juce;
+            if (collapsed)
+            {
+                auto r = getLocalBounds().toFloat().reduced (1.0f);
+                g.setColour (bg1); g.fillRoundedRectangle (r, 6);
+                g.setColour (Colours::white.withAlpha (isMouseOver (true) ? 0.16f : 0.08f)); g.drawRoundedRectangle (r.reduced (0.5f), 6, 1.0f);
+                label (g, String::fromUTF8 ("\xe2\x96\xb8"), r.withWidth (22), 11, silver, Justification::centred, 700);
+                caps (g, title, r.withTrimmedLeft (22).withTrimmedRight (60), 8.5f, silver);
+                label (g, U ("ochish"), r.withTrimmedRight (10), 8.5f, dim2, Justification::centredRight, 500);
+                return;
+            }
+            g.setColour (bg0);
+            if (zoom > 1.003f) g.fillRoundedRectangle (getLocalBounds().toFloat(), 8); else g.fillRect (getLocalBounds());
+            g.saveState();
+            g.addTransform (AffineTransform::translation ((float) -nat.getX(), (float) -nat.getY()));
+            ed.paintSection (id, g);
+            g.restoreState();
+        }
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            using namespace juce;
+            if (collapsed) return;
+            const bool over = isMouseOver (true);
+            auto h = handleR().toFloat().reduced (0.5f);
+            g.setColour ((over ? Colours::white.withAlpha (0.20f) : Colours::white.withAlpha (0.07f)));
+            g.fillRoundedRectangle (h, 4);
+            label (g, String::fromUTF8 ("\xe2\x96\xbe"), h, 9, over ? Colours::white : dim, Justification::centred, 700);
+            if (zoom > 1.003f)
+            {   // lupa ramkasi
+                const float a = jlimit (0.0f, 1.0f, (zoom - 1.0f) * 3.0f);
+                g.setColour (Colour (0xff4ad6ff).withAlpha (0.55f * a)); g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.75f), 8, 1.5f);
+            }
+        }
+        juce::MouseEvent fwd (const juce::MouseEvent& e) const
+        {
+            const auto o = nat.getPosition().toFloat();
+            return juce::MouseEvent (e.source, e.position + o, e.mods, e.pressure, e.orientation, e.rotation, e.tiltX, e.tiltY,
+                                     &ed, &ed, e.eventTime, e.mouseDownPosition + o, e.mouseDownTime, e.getNumberOfClicks(), e.mouseWasDraggedSinceMouseDown());
+        }
+        bool onHandle (const juce::MouseEvent& e) const { return handleR().contains (e.getPosition()); }
+        void mouseDown (const juce::MouseEvent& e) override { if (onHandle (e)) { ed.toggleSection (id); return; } ed.mouseDown (fwd (e)); }
+        void mouseDrag (const juce::MouseEvent& e) override { if (! collapsed) ed.mouseDrag (fwd (e)); }
+        void mouseUp (const juce::MouseEvent& e) override { if (! collapsed) ed.mouseUp (fwd (e)); }
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            if (collapsed || onHandle (e)) { setMouseCursor (juce::MouseCursor::PointingHandCursor); repaint(); return; }
+            ed.mouseMove (fwd (e)); setMouseCursor (ed.getMouseCursor());
+        }
+        void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { repaint(); }
+        void mouseDoubleClick (const juce::MouseEvent& e) override { if (! collapsed && ! onHandle (e)) ed.mouseDoubleClick (fwd (e)); }
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override { if (! collapsed) ed.mouseWheelMove (fwd (e), w); else juce::Component::mouseWheelMove (e, w); }
+    };
+    juce::OwnedArray<Section> secs;
+    struct Managed { Section* sec; juce::Rectangle<int> natural, local; };
+    std::map<juce::Component*, Managed> managed;
+    struct LupaTimer : juce::Timer { BeatEditor& e; explicit LupaTimer (BeatEditor& ed) : e (ed) {} void timerCallback() override { e.updateLupa(); } };
+    LupaTimer lupaTimer { *this };
+    int lupaCur = -1, lupaPending = -1; juce::uint32 lupaPendingSince = 0;
+
+    juce::Rectangle<int> secNatural (int id) const
+    {
+        const int W = getWidth();
+        switch (id)
+        {
+            case secWave:   return { 10, 448, 596, 196 };
+            case secKnobs:  return { 608, 448, W - 618, 196 };
+            case secPitch:  return pePanel().expanded (2).toNearestInt();
+            case secFilter: return fltPanel().expanded (2).toNearestInt();
+            case secAmp:    return ampPanel().expanded (2).toNearestInt();
+            case secDs:     return dsPanel().expanded (2).toNearestInt();
+            case secMix:    return { 14, 882, W - 28, 230 };
+            default:        return {};
+        }
+    }
+    int secH (int id) const { return secs[id]->collapsed ? secHeaderH : secNatural (id).getHeight(); }
+    int sectionsHeight() const
+    {
+        if (secs.isEmpty()) return defaultH;
+        const int hA = juce::jmax (secH (secWave), secH (secKnobs));
+        const int hB = juce::jmax (juce::jmax (secH (secPitch), secH (secFilter)), juce::jmax (secH (secAmp), secH (secDs)));
+        return 448 + hA + 4 + hB + 6 + secH (secMix) + 24;
+    }
+    void layoutSections()
+    {
+        if (secs.size() != numSecs) return;
+        for (int i = 0; i < numSecs; ++i) secs[i]->nat = secNatural (i);
+        // 1) boshqaruvlarni o'z bo'limiga ko'chirish (bir marta) va tabiiy -> lokal koordinatalar
+        for (auto* c : getChildren())
+        {
+            if (c == &nameEd || dynamic_cast<Section*> (c) != nullptr || managed.count (c) > 0) continue;
+            const auto ctr = c->getBounds().getCentre();
+            for (auto* sc : secs)
+                if (sc->nat.contains (ctr)) { managed[c] = { sc, c->getBounds(), {} }; break; }
+        }
+        for (auto& [c, m] : managed)
+        {
+            if (c->getParentComponent() != &m.sec->body) m.sec->body.addChildComponent (c);
+            else if (c->getBounds() != m.local) m.natural = c->getBounds();      // resized() yangi tabiiy joy berdi
+            m.local = m.natural - m.sec->nat.getPosition();
+            c->setBounds (m.local);
+        }
+        // 2) qatorlar: yuqori (to'lqin + sozlamalar), o'rta (pitch, filter, amp, drum-seq), pastki (mikser)
+        const int yA = 448, hA = juce::jmax (secH (secWave), secH (secKnobs));
+        const int yB = yA + hA + 4, hB = juce::jmax (juce::jmax (secH (secPitch), secH (secFilter)), juce::jmax (secH (secAmp), secH (secDs)));
+        const int yC = yB + hB + 6;
+        auto place = [this] (int id, int y) { auto* sc = secs[id]; sc->setBounds (sc->nat.getX(), y, sc->nat.getWidth(), secH (id)); sc->resized(); };
+        place (secWave, yA); place (secKnobs, yA);
+        for (int id : { (int) secPitch, (int) secFilter, (int) secAmp, (int) secDs }) place (id, yB);
+        place (secMix, yC);
+        for (auto* sc : secs) applyZoom (sc);
+    }
+    void toggleSection (int id)
+    {
+        auto* sc = secs[id];
+        sc->collapsed = ! sc->collapsed; sc->zoom = sc->zoomTarget = 1.0f; sc->setTransform ({});
+        if (lupaCur == id) lupaCur = -1;
+        int mask = 0; for (int i = 0; i < numSecs; ++i) if (secs[i]->collapsed) mask |= 1 << i;
+        plugin.state.setProperty ("uiCollapsed", mask, nullptr);
+        azgate::track (sc->collapsed ? "section_collapse" : "section_expand");
+        const int h = sectionsHeight();
+        if (h != getHeight()) setSize (getWidth(), h); else layoutSections();
+        repaint();
+    }
+    float lupaScale (int id) const
+    {
+        if (secs[id]->collapsed || id == secMix) return 1.0f;
+        const auto b = secs[id]->getBounds();
+        const float want = (id == secWave || id == secKnobs) ? 1.42f : 1.6f;
+        return juce::jmax (1.0f, juce::jmin (want, (getWidth() - 8.0f) / b.getWidth(), (getHeight() - 8.0f) / b.getHeight()));
+    }
+    void applyZoom (Section* sc)
+    {
+        if (sc->zoom <= 1.0005f) { if (! sc->getTransform().isIdentity()) sc->setTransform ({}); return; }
+        const auto b = sc->getBounds().toFloat(); const float s = lupaScale (sc->id);
+        const auto c = b.getCentre();
+        const float hw = b.getWidth() * s * 0.5f, hh = b.getHeight() * s * 0.5f;
+        auto clampC = [] (float v, float lo, float hi) { return lo > hi ? (lo + hi) * 0.5f : juce::jlimit (lo, hi, v); };
+        const juce::Point<float> nc (clampC (c.x, 4 + hw, getWidth() - 4 - hw), clampC (c.y, 4 + hh, getHeight() - 4 - hh));
+        const float t = s > 1.0001f ? (sc->zoom - 1.0f) / (s - 1.0f) : 1.0f;
+        const auto pc = c + (nc - c) * t;
+        sc->setTransform (juce::AffineTransform::translation (-c.x, -c.y).scaled (sc->zoom).translated (pc.x, pc.y));
+    }
+    void updateLupa()
+    {
+        if (secs.size() != numSecs) return;
+        const bool on = lupaB.getToggleState();
+        const bool frozen = juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown()
+                         || nameEd.isVisible() || juce::Component::getNumCurrentlyModalComponents() > 0;   // menyu / oyna ochiq
+        if (! on) lupaCur = -1;
+        else if (! frozen)
+        {
+            const auto mp = getMouseXYRelative().toFloat();
+            auto* under = juce::Desktop::getInstance().findComponentAt (juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt());
+            const bool inside = under != nullptr && (under == this || isParentOf (under)) && getLocalBounds().toFloat().contains (mp);
+            int hov = -1;
+            if (inside && lupaCur >= 0)
+            {
+                auto* sc = secs[lupaCur];
+                if (sc->getBoundsInParent().toFloat().contains (mp) || sc->getBounds().toFloat().contains (mp)) hov = lupaCur;
+            }
+            if (hov < 0 && inside)
+                for (auto* sc : secs) if (sc->getBounds().toFloat().contains (mp) && lupaScale (sc->id) > 1.01f) { hov = sc->id; break; }
+            if (hov == lupaCur) lupaPending = -1;
+            else if (hov < 0) { lupaCur = -1; lupaPending = -1; }
+            else
+            {
+                const auto now = juce::Time::getMillisecondCounter();
+                if (lupaPending != hov) { lupaPending = hov; lupaPendingSince = now; }
+                else if (now - lupaPendingSince > 140) { lupaCur = hov; lupaPending = -1; secs[hov]->toFront (false); }
+            }
+        }
+        for (auto* sc : secs)
+        {
+            const float target = (sc->id == lupaCur) ? lupaScale (sc->id) : 1.0f;
+            const float z = sc->zoom + (target - sc->zoom) * 0.22f;
+            const float nz = std::abs (target - z) < 0.002f ? target : z;
+            if (nz != sc->zoom) { sc->zoom = nz; applyZoom (sc); sc->repaint(); }
+        }
+    }
+    // tabiiy (tuval) koordinatalaridagi joyni qayta chizish / ekranga o'tkazish
+    Section* secAt (juce::Rectangle<float> r) const
+    {
+        for (auto* sc : secs) if (sc->nat.toFloat().contains (r.getCentre())) return sc;
+        return nullptr;
+    }
+    void repaintNat (juce::Rectangle<float> r)
+    {
+        if (auto* sc = secAt (r)) sc->repaint ((r - sc->nat.getPosition().toFloat()).toNearestInt().expanded (2));
+        else repaint (r.toNearestInt());
+    }
+    juce::Rectangle<int> natToGlobal (juce::Rectangle<int> r) const
+    {
+        if (auto* sc = secAt (r.toFloat())) return sc->body.localAreaToGlobal (r - sc->nat.getPosition());
+        return localAreaToGlobal (r);
+    }
     // ---------------------------------------------------------------- DRUM-SEQ (Transfuser) va oyna paneli
     struct HeaderBar : public juce::Component
     {
@@ -2300,7 +2676,7 @@ private:
         knb (grooveK, 0); knb (simplifyK, 0); knb (marioDepth, 40);
         grooveK.setTooltip (U ("GROOVE: tanlangan groove shabloni kuchi")); simplifyK.setTooltip (U ("SIMPLIFY: mayda zarblarni olib tashlab soddalashtirish (pattern o'zgarmaydi)"));
         marioDepth.setTooltip (U ("M.A.R.I.O. DEPTH: variatsiya chuqurligi")); marioDepth.setValue (40, juce::dontSendNotification);
-        grooveK.onValueChange = [this] { plugin.state.setProperty ("groove", grooveK.getValue() / 100.0, plugin.um()); repaint (dsPanel().toNearestInt()); };
+        grooveK.onValueChange = [this] { plugin.state.setProperty ("groove", grooveK.getValue() / 100.0, plugin.um()); repaintNat (dsPanel()); };
         simplifyK.onValueChange = [this] { plugin.state.setProperty ("simplify", simplifyK.getValue() / 100.0, plugin.um()); repaint(); };
         btn (marioPrev, juce::String::fromUTF8 ("\xe2\x97\x80"), U ("Oldingi variant"), false); btn (marioNext, juce::String::fromUTF8 ("\xe2\x96\xb6"), U ("Keyingi variant"), false);
         btn (marioApply, "APPLY", U ("Variantni qabul qilish (yangi asos)"), false);

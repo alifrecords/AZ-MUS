@@ -320,6 +320,14 @@ private:
         licB.setTooltip (p ? juce::String::fromUTF8 ("PRO obuna â akkaunt") : juce::String::fromUTF8 ("DEMO rejim â PRO obuna olish"));
     }
 
+    // AZ BEAT bo'limi yig'ilsa / ochilsa — oyna balandligi ham o'zgaradi
+    void childBoundsChanged (juce::Component* c) override
+    {
+        if (content == nullptr || c != content.get() || content->getHeight() == contentH) return;
+        contentH = content->getHeight();
+        setResizeLimits ((int) (contentW * 0.5), (int) (contentH * 0.5) + barH, (int) (contentW * 1.5), (int) (contentH * 1.5) + barH);
+        applySize();
+    }
     void setScale (double s) { scale = juce::jlimit (0.5, 1.5, s); applySize(); }
     void applySize() { setSize ((int) std::round (contentW * scale), (int) std::round (contentH * scale) + barH); }
     void timerCallback() override
