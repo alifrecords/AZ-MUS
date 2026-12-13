@@ -1,0 +1,299 @@
+// =============================================================================
+//  AZ BEAT — Azimxodjayev Music
+//  Beat mashinasi VST3 / AU instrument sifatida: Cubase, Logic, Ableton, FL Studio, Studio One, Reaper...
+//  · 20 pad (C1 = pad 1), step-sekvenser DAW tempi va pozitsiyasiga sinxron
+//  · DAW to'xtab turganda plagin ichidagi ▶ bilan patternni o'zi chaladi
+//  · Holat (kit, patternlar, 12 slot) DAW loyihasi bilan birga saqlanadi
+// =============================================================================
+#define AZ_BEAT_PLUGIN 1
+#include "PluginShim.h"
+#include "Beat.h"
+
+namespace azplug
+{
+using namespace az;
+
+// =============================================================================  processor
+class AzBeatProcessor : public juce::AudioProcessor
+{
+public:
+    AzBeatProcessor()
+        : juce::AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+    {
+        az::loadLanguage();
+        plugin = std::make_unique<AzBeatPlugin> (te::PluginCreationInfo { edit, juce::ValueTree ("PLUGIN") });
+        bool any = false;
+        for (int i = 0; i < beat::numPads; ++i) any |= plugin->pad (i)["file"].toString().isNotEmpty();
+        if (! any) plugin->loadDefaultKit (true);
+        edit.getUndoManager().clearUndoHistory();
+        midi.messages.reserve (2048);
+    }
+    ~AzBeatProcessor() override { plugin.reset(); }
+
+    const juce::String getName() const override { return "AZ BEAT"; }
+    bool acceptsMidi() const override  { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 2.0; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return "AZ Default"; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    bool isBusesLayoutSupported (const BusesLayout& l) const override
+    {
+        const auto o = l.getMainOutputChannelSet();
+        return o == juce::AudioChannelSet::stereo() || o == juce::AudioChannelSet::mono();
+    }
+
+    void prepareToPlay (double sr, int block) override
+    {
+        sampleRate = sr > 0 ? sr : 48000.0;
+        plugin->initialise ({ sampleRate, juce::jmax (block, maxChunk) });
+        tmp.setSize (2, maxChunk, false, false, true);
+        internalPpq = 0; wasHostPlaying = false;
+    }
+    void releaseResources() override { plugin->deinitialise(); }
+    void reset() override { plugin->reset(); }
+
+    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiIn) override
+    {
+        juce::ScopedNoDenormals nd;
+        const int total = buffer.getNumSamples();
+        // ---- host transport va tempo
+        bool hostPlaying = false; double bpm = edit.tempoSequence.tempo.bpm.load(), ppq = 0; bool hasPpq = false;
+        if (auto* ph = getPlayHead())
+            if (auto pos = ph->getPosition())
+            {
+                hostPlaying = pos->getIsPlaying();
+                if (auto b = pos->getBpm(); b && *b > 1.0) bpm = *b;
+                if (auto q = pos->getPpqPosition()) { ppq = *q; hasPpq = true; }
+                else if (auto t = pos->getTimeInSeconds()) { ppq = *t * bpm / 60.0; hasPpq = true; }
+            }
+        edit.tempoSequence.tempo.bpm = bpm;
+        hostIsPlaying = hostPlaying;
+        if (hostPlaying) { edit.transport.internalPlay = false; }
+        const bool internal = ! hostPlaying && edit.transport.internalPlay.load();
+        if (internal && ! wasInternal) internalPpq = 0;
+        wasInternal = internal; wasHostPlaying = hostPlaying;
+        const bool playing = hostPlaying || internal;
+        double blockPpq = hostPlaying ? (hasPpq ? ppq : internalPpq) : internalPpq;
+
+        // ---- bo'laklab render (katta host bloklari uchun ham xavfsiz)
+        for (int c = 0; c < buffer.getNumChannels(); ++c) buffer.clear (c, 0, total);
+        for (int pos0 = 0; pos0 < total; pos0 += maxChunk)
+        {
+            const int n = juce::jmin (maxChunk, total - pos0);
+            midi.clear();
+            for (const auto meta : midiIn)
+            {
+                if (meta.samplePosition < pos0 || meta.samplePosition >= pos0 + n) continue;
+                auto m = meta.getMessage();
+                if (m.isAllNotesOff() || m.isAllSoundOff()) { midi.isAllNotesOff = true; continue; }
+                if (midi.messages.size() < midi.messages.capacity())
+                {
+                    m.setTimeStamp ((meta.samplePosition - pos0) / sampleRate);
+                    midi.messages.push_back (m);
+                }
+            }
+            const double t0 = blockPpq * 60.0 / bpm, t1 = t0 + n / sampleRate;
+            te::PluginRenderContext rc;
+            rc.destBuffer = &tmp; rc.bufferStartSample = 0; rc.bufferNumSamples = n;
+            rc.bufferForMidiMessages = &midi; rc.midiBufferOffset = 0;
+            rc.editTime = { { t0 }, { t1 } }; rc.isPlaying = playing;
+            plugin->applyToBuffer (rc);
+            if (buffer.getNumChannels() >= 2) { buffer.copyFrom (0, pos0, tmp, 0, 0, n); buffer.copyFrom (1, pos0, tmp, 1, 0, n); }
+            else if (buffer.getNumChannels() == 1) { buffer.copyFromWithRamp (0, pos0, tmp.getReadPointer (0), n, 0.5f, 0.5f); buffer.addFrom (0, pos0, tmp, 1, 0, n, 0.5f); }
+            blockPpq += n / sampleRate * bpm / 60.0;
+        }
+        if (internal) internalPpq = blockPpq;
+        midiIn.clear();
+    }
+
+    bool hasEditor() const override { return true; }
+    juce::AudioProcessorEditor* createEditor() override;
+
+    void getStateInformation (juce::MemoryBlock& dest) override
+    {
+        auto st = plugin->state.createCopy();
+        st.setProperty ("uiScale", uiScale, nullptr);
+        if (auto x = st.createXml()) copyXmlToBinary (*x, dest);
+    }
+    void setStateInformation (const void* data, int size) override
+    {
+        if (auto x = getXmlFromBinary (data, size))
+        {
+            auto v = juce::ValueTree::fromXml (*x);
+            if (! v.isValid()) return;
+            uiScale = juce::jlimit (0.5, 1.5, (double) v.getProperty ("uiScale", uiScale));
+            v.removeProperty ("uiScale", nullptr);
+            juce::MessageManager::callAsync ([safe = juce::WeakReference<AzBeatProcessor> (this), v]
+            {
+                if (auto* p = safe.get()) { p->plugin->restorePluginStateFromValueTree (v); p->edit.getUndoManager().clearUndoHistory(); p->stateVersion++; }
+            });
+        }
+    }
+
+    te::Edit edit;
+    std::unique_ptr<AzBeatPlugin> plugin;
+    double uiScale = 0.8;
+    std::atomic<bool> hostIsPlaying { false };
+    std::atomic<int> stateVersion { 0 };
+
+private:
+    static constexpr int maxChunk = 2048;
+    double sampleRate = 48000, internalPpq = 0;
+    bool wasHostPlaying = false, wasInternal = false;
+    te::MidiMessageArray midi;
+    juce::AudioBuffer<float> tmp { 2, maxChunk };
+    JUCE_DECLARE_WEAK_REFERENCEABLE (AzBeatProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AzBeatProcessor)
+};
+
+// =============================================================================  MIDI sudrash belgisi (patternni DAW trekiga)
+struct MidiDragChip : public juce::Component, public juce::SettableTooltipClient
+{
+    std::function<juce::File()> makeFile;
+    bool dragging = false;
+    MidiDragChip() { setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+                     setTooltip (juce::String::fromUTF8 ("Patternni MIDI sifatida DAW trekiga sudrab tashlang")); }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (1);
+        g.setColour (juce::Colour (0xffffc04a).withAlpha (isMouseOver() ? 0.32f : 0.18f)); g.fillRoundedRectangle (r, 5);
+        g.setColour (juce::Colour (0xffffc04a).withAlpha (0.7f)); g.drawRoundedRectangle (r, 5, 1);
+        label (g, juce::String::fromUTF8 ("MIDI \xe2\x87\xa9"), r, 11, juce::Colour (0xffffd88a), juce::Justification::centred, 700);
+    }
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override  { repaint(); }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragging || e.getDistanceFromDragStart() < 4 || ! makeFile) return;
+        dragging = true;
+        const auto f = makeFile();
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this, [this] { dragging = false; });
+    }
+    void mouseUp (const juce::MouseEvent&) override { dragging = false; }
+};
+
+// =============================================================================  muharrir: tepa panel + AZ BEAT oynasi (masshtablanadi)
+class AzBeatEditorWindow : public juce::AudioProcessorEditor, private juce::Timer
+{
+public:
+    static constexpr int barH = 36;
+    explicit AzBeatEditorWindow (AzBeatProcessor& p) : juce::AudioProcessorEditor (p), proc (p)
+    {
+        setLookAndFeel (&lnf);
+        if (openEditors()++ == 0) juce::LookAndFeel::setDefaultLookAndFeel (&sharedLnf());   // popup menyular ham AZ uslubida
+        buildContent();
+        addAndMakeVisible (midiChip);
+        midiChip.makeFile = [this] { return content ? content->writePatternMidi() : juce::File(); };
+        for (auto* b : { &zOut, &zIn, &zPct }) { addAndMakeVisible (b); b->getProperties().set ("radius", 5.0f); b->setWantsKeyboardFocus (false); }
+        zOut.setButtonText ("-"); zIn.setButtonText ("+");
+        zOut.onClick = [this] { setScale (scale - 0.1); };
+        zIn.onClick  = [this] { setScale (scale + 0.1); };
+        zPct.onClick = [this]
+        {
+            juce::PopupMenu m; for (int pc : { 60, 70, 80, 90, 100, 110, 125 }) m.addItem (pc, juce::String (pc) + "%", true, std::abs (scale * 100 - pc) < 1);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&zPct), [this] (int r) { if (r > 0) setScale (r / 100.0); });
+        };
+        setResizable (true, true);
+        setResizeLimits ((int) (contentW * 0.5), (int) (contentH * 0.5) + barH, (int) (contentW * 1.5), (int) (contentH * 1.5) + barH);
+        scale = juce::jlimit (0.5, 1.5, proc.uiScale);
+        applySize();
+        lastVersion = proc.stateVersion.load();
+        startTimerHz (5);
+    }
+    ~AzBeatEditorWindow() override
+    {
+        stopTimer();
+        content.reset();
+        if (--openEditors() == 0) juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        setLookAndFeel (nullptr);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (bg0);
+        auto bar = getLocalBounds().removeFromTop (barH).toFloat();
+        g.setGradientFill (juce::ColourGradient (bg2, 0, 0, bg1, 0, (float) barH, false)); g.fillRect (bar);
+        g.setColour (juce::Colours::white.withAlpha (0.07f)); g.drawHorizontalLine (barH - 1, 0, (float) getWidth());
+        logoMark (g, { 9, 6, 24, 24 });
+        label (g, "AZ BEAT", { 40, 4, 120, 16 }, 13.5f, juce::Colours::white, juce::Justification::centredLeft, 800);
+        caps (g, "AZIMXODJAYEV MUSIC", { 40, 20, 140, 11 }, 7.5f, dim);
+        const bool hp = proc.hostIsPlaying.load(), ip = proc.edit.transport.internalPlay.load();
+        const auto s = hp ? juce::String::fromUTF8 ("DAW \xe2\x96\xb6 ") + juce::String (proc.edit.tempoSequence.tempo.getBpm(), 1) + " BPM"
+                          : ip ? juce::String::fromUTF8 ("Ichki \xe2\x96\xb6 ") + juce::String (proc.edit.tempoSequence.tempo.getBpm(), 1) + " BPM"
+                               : juce::String (proc.edit.tempoSequence.tempo.getBpm(), 1) + " BPM";
+        label (g, s, statusR.toFloat(), 10.5f, hp || ip ? green : silver, juce::Justification::centredRight, 600);
+    }
+    void resized() override
+    {
+        scale = juce::jlimit (0.5, 1.5, juce::jmin ((double) getWidth() / contentW, (double) (getHeight() - barH) / contentH));
+        proc.uiScale = scale;
+        auto bar = getLocalBounds().removeFromTop (barH).reduced (6, 5);
+        bar.removeFromLeft (180);
+        zIn.setBounds (bar.removeFromRight (24)); bar.removeFromRight (2);
+        zPct.setBounds (bar.removeFromRight (48)); bar.removeFromRight (2);
+        zOut.setBounds (bar.removeFromRight (24)); bar.removeFromRight (10);
+        midiChip.setBounds (bar.removeFromRight (70)); bar.removeFromRight (10);
+        statusR = bar.removeFromRight (150); bar.removeFromRight (8);
+        if (header != nullptr) header->setBounds (bar);
+        zPct.setButtonText (juce::String (juce::roundToInt (scale * 100)) + "%");
+        if (content)
+        {
+            content->setTransform (juce::AffineTransform::scale ((float) scale).translated (0.0f, (float) barH));
+            content->setBounds (0, 0, contentW, contentH);
+        }
+    }
+
+private:
+    static int& openEditors() { static int n = 0; return n; }
+    static az::LookAndFeel& sharedLnf() { static az::LookAndFeel l; return l; }
+    void buildContent()
+    {
+        if (header != nullptr) removeChildComponent (header);
+        content.reset();
+        auto ed = proc.plugin->createEditor();
+        content.reset (dynamic_cast<BeatEditor*> (ed.release()));
+        if (content == nullptr) return;
+        addAndMakeVisible (*content);
+        contentW = content->getWidth(); contentH = content->getHeight();
+        header = content->frameHeader();
+        if (header != nullptr) addAndMakeVisible (header);
+        resized();
+    }
+    void setScale (double s) { scale = juce::jlimit (0.5, 1.5, s); applySize(); }
+    void applySize() { setSize ((int) std::round (contentW * scale), (int) std::round (contentH * scale) + barH); }
+    void timerCallback() override
+    {
+        if (const int v = proc.stateVersion.load(); v != lastVersion) { lastVersion = v; buildContent(); }   // DAW loyihasi yuklandi
+        repaint (statusR);
+    }
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (k.getModifiers().isCommandDown() && k.getKeyCode() == 'Z')
+        {
+            if (k.getModifiers().isShiftDown()) proc.edit.getUndoManager().redo(); else proc.edit.getUndoManager().undo();
+            if (content) content->refresh();
+            return true;
+        }
+        return false;
+    }
+
+    AzBeatProcessor& proc;
+    az::LookAndFeel lnf;
+    std::unique_ptr<BeatEditor> content;
+    juce::Component* header = nullptr;
+    MidiDragChip midiChip;
+    juce::TextButton zOut, zIn, zPct;
+    juce::Rectangle<int> statusR;
+    int contentW = 1240, contentH = 1136, lastVersion = 0;
+    double scale = 0.8;
+};
+
+juce::AudioProcessorEditor* AzBeatProcessor::createEditor() { return new AzBeatEditorWindow (*this); }
+} // namespace azplug
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new azplug::AzBeatProcessor(); }

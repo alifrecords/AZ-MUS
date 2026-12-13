@@ -4,7 +4,11 @@
 //  · Oldindan tinglash va trekka qo'yishda: time-stretch (temp) + pitch shift (tonallik)
 // =============================================================================
 #pragma once
-#include "AppEngine.h"
+#if AZ_BEAT_PLUGIN
+ #include "PluginShim.h"   // AZ BEAT VST3/AU: DAW dvigatelisiz
+#else
+ #include "AppEngine.h"
+#endif
 
 namespace az::sync
 {
@@ -196,6 +200,9 @@ inline juce::AudioBuffer<float> stretch (const juce::AudioBuffer<float>& in, dou
 {
     const int ch = juce::jmax (1, in.getNumChannels());
     if (std::abs (speedRatio - 1.0) < 1e-4 && std::abs (semis) < 1e-4) return in;
+   #if AZ_BEAT_PLUGIN
+    juce::ignoreUnused (ch); return te::wsolaStretch (in, sr, speedRatio);
+   #else
     te::TimeStretcher ts;
     const int block = 1024;
     ts.initialise (sr, block, ch, te::TimeStretcher::soundtouchBetter, {}, false);
@@ -234,6 +241,7 @@ inline juce::AudioBuffer<float> stretch (const juce::AudioBuffer<float>& in, dou
     juce::AudioBuffer<float> res (ch, len);
     for (int c = 0; c < ch; ++c) res.copyFrom (c, 0, out, c, lat, len);
     return res;
+   #endif
 }
 // ---------------------------------------------------------------- one-shot (kick, 808, bass) asosiy tonini topish
 inline double detectPitchHz (const juce::AudioBuffer<float>& b, double sr)

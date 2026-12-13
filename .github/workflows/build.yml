@@ -3,6 +3,9 @@ name: AZ MUS build
 on:
   push:
     branches: [ main ]
+    paths-ignore:
+      - 'Plugins/**'
+      - '.github/workflows/azbeat-plugin.yml'
   workflow_dispatch:
 
 env:

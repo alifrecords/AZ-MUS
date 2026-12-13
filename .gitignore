@@ -2,3 +2,5 @@ build/
 build-*/
 te
 asiosdk/
+Plugins/AZBeat/JUCE/
+Plugins/AZBeat/build/

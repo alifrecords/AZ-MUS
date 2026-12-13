@@ -1,0 +1,87 @@
+name: AZ BEAT plugin (VST3 / AU)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'Plugins/AZBeat/**'
+      - 'Source/Beat.h'
+      - 'Source/BeatStyles.h'
+      - 'Source/SampleSync.h'
+      - 'Source/Theme.h'
+      - 'Source/Lang.h'
+      - '.github/workflows/azbeat-plugin.yml'
+  workflow_dispatch:
+
+env:
+  JUCE_TAG: 8.0.10
+  PLUGIN_VERSION: 1.0.0
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults: { run: { working-directory: Plugins/AZBeat } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: JUCE
+        shell: bash
+        run: git clone --depth 1 --branch $JUCE_TAG https://github.com/juce-framework/JUCE.git JUCE
+      - name: Configure
+        run: cmake -B build -A x64
+      - name: Build (VST3 + Standalone)
+        run: cmake --build build --config Release --parallel --target AZBEAT_VST3 AZBEAT_Standalone
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVer=$env:PLUGIN_VERSION installer\AZBEAT.iss'
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item installer/Output/*.exe dist/
+          Copy-Item -Recurse "build/AZBEAT_artefacts/Release/VST3/AZ BEAT.vst3" dist/
+          Copy-Item installer/ORNATISH.txt dist/
+          Compress-Archive -Path dist/* -DestinationPath AZ-BEAT-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: AZ-BEAT-Windows, path: Plugins/AZBeat/AZ-BEAT-Windows.zip }
+
+  macos:
+    runs-on: macos-15
+    defaults: { run: { working-directory: Plugins/AZBeat } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: JUCE
+        run: git clone --depth 1 --branch $JUCE_TAG https://github.com/juce-framework/JUCE.git JUCE
+      - name: Configure (Universal: Intel + Apple Silicon)
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Build (AU + VST3)
+        run: cmake --build build --config Release --target AZBEAT_AU AZBEAT_VST3 -- -quiet
+      - name: Package (ad-hoc imzo)
+        run: |
+          mkdir -p dist
+          cp -R "build/AZBEAT_artefacts/Release/AU/AZ BEAT.component" dist/
+          cp -R "build/AZBEAT_artefacts/Release/VST3/AZ BEAT.vst3" dist/
+          codesign --force --deep -s - "dist/AZ BEAT.component"
+          codesign --force --deep -s - "dist/AZ BEAT.vst3"
+          cp installer/ORNATISH.txt dist/
+          ditto -c -k --keepParent dist AZ-BEAT-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: AZ-BEAT-macOS, path: Plugins/AZBeat/AZ-BEAT-macOS.zip }
+
+  release:
+    needs: [ windows, macos ]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: azbeat-v${{ env.PLUGIN_VERSION }}
+          target_commitish: ${{ github.sha }}
+          name: AZ BEAT ${{ env.PLUGIN_VERSION }} (VST3 / AU)
+          body: |
+            AZ BEAT — beat mashinasi, VST3 / AU instrument (Azimxodjayev Music)
+            Windows: AZ-BEAT-Windows.zip ichidagi AZ-BEAT-Setup.exe (VST3 avtomatik o'rnatiladi)
+            macOS: AZ-BEAT-macOS.zip — AU (Logic) + VST3, ORNATISH.txt ni o'qing
+          files: |
+            AZ-BEAT-Windows/AZ-BEAT-Windows.zip
+            AZ-BEAT-macOS/AZ-BEAT-macOS.zip

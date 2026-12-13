@@ -1,0 +1,29 @@
+AZ BEAT — Azimxodjayev Music
+Beat mashinasi (VST3 / AU instrument)
+
+WINDOWS
+  1. AZ-BEAT-...-Setup.exe ni ishga tushiring.
+     VST3 avtomatik ravishda C:\Program Files\Common Files\VST3 papkasiga o'rnatiladi.
+  2. Cubase: Studio > VST Plug-in Manager > "Rescan". Keyin Instrument Track > AZ BEAT
+     (Azimxodjayev Music bo'limi, "Drum" turkumi).
+  3. Ableton / FL Studio / Studio One / Reaper: plaginlar ro'yxatini qayta skanerlang.
+
+macOS (Logic Pro, GarageBand, Cubase, Ableton)
+  1. ZIP ichidagi fayllarni ko'chiring:
+       "AZ BEAT.component" -> /Library/Audio/Plug-Ins/Components   (Logic, GarageBand)
+       "AZ BEAT.vst3"      -> /Library/Audio/Plug-Ins/VST3         (Cubase, Ableton...)
+  2. Terminalda bir marta (Apple karantinini olib tashlash):
+       sudo xattr -dr com.apple.quarantine "/Library/Audio/Plug-Ins/Components/AZ BEAT.component"
+       sudo xattr -dr com.apple.quarantine "/Library/Audio/Plug-Ins/VST3/AZ BEAT.vst3"
+  3. Logic: Settings > Plug-in Manager > "Reset & Rescan Selection". Software Instrument >
+     AU Instruments > Azimxodjayev Music > AZ BEAT.
+
+ISHLATISH
+  - MIDI notalar: C1 (36) = Pad 1 ... G2 = Pad 20. C0..B0 = 12 ta pattern slotini tanlash.
+  - Step-sekvenser DAW tempi va pozitsiyasiga sinxron chaladi (DAW Play bosilganda).
+  - DAW to'xtab turganda: plagin ichidagi DRUM-SEQ paneli ▶ / ■ tugmalari patternni o'zi chaladi.
+  - Tepadagi "MIDI" belgisini DAW trekiga sudrab tashlasangiz — pattern MIDI klip bo'lib tushadi.
+    Shunda plagindagi SEQ ni o'chiring (ikki marta chalmasligi uchun).
+  - Sample / loop fayllarni to'g'ridan-to'g'ri padlarga sudrab tashlash mumkin.
+  - Oyna o'lchami: tepadagi  -  %  +  yoki burchakdan sudrab.
+  - Kit, patternlar va barcha sozlamalar DAW loyihasi bilan birga saqlanadi.

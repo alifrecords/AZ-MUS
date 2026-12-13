@@ -877,7 +877,11 @@ public:
         normB.onClick = [this] { plugin.pad (sel).setProperty ("norm", normB.getToggleState(), plugin.um()); plugin.previewPad (sel); };
         setWantsKeyboardFocus (true);
         sliceB.setTooltip (U ("Loopni transientlar bo'yicha 20 padga bo'lish va patternni avtomatik yozish (Nerve)"));
+        #if AZ_BEAT_PLUGIN
+        toMidiB.setTooltip (U ("Patternni .mid fayl qilib saqlash (yoki tepadagi MIDI belgisini DAW trekiga sudrang)"));
+#else
         toMidiB.setTooltip (U ("Patternni trekka MIDI klip qilib qo'yish (keyin tahrirlash uchun)"));
+#endif
         syncB.setTooltip (U ("Loopni loyiha tempiga moslash"));
         for (auto* b : { &seqB, &revB, &syncB, &muteB, &soloB, &normB }) b->setClickingTogglesState (true);
         normB.setColour (juce::TextButton::buttonOnColourId, green.withAlpha (0.4f));
@@ -2005,6 +2009,48 @@ public:
     }
     void doSlice (const juce::File& f) { info = U ("Slice: ") + plugin.sliceLoop (f, plugin.edit.tempoSequence.getTempo (0)->getBpm()); sel = 0; refresh(); }
 
+#if AZ_BEAT_PLUGIN
+    // VST3/AU: pattern .mid faylga yoziladi — DAW trekiga sudrab tashlash yoki saqlash uchun
+    juce::File writePatternMidi()
+    {
+        const double rb = beat::rateBeats ((int) plugin.state["rate"]), bpm = projBpm();
+        const double swing = (double) plugin.state["swing"];
+        constexpr int tpq = 960;
+        juce::MidiMessageSequence seq;
+        seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::llround (60000000.0 / juce::jmax (20.0, bpm))), 0);
+        for (int p = 0; p < beat::numPads; ++p)
+            for (int s = 0; s < plugin.length(); ++s)
+                if (const int v = plugin.stepVel (p, s); v > 0)
+                {
+                    const int rat = plugin.stepRatchet (p, s);
+                    for (int r = 0; r < rat; ++r)
+                    {
+                        const double at = juce::jmax (0.0, s * rb + (s % 2 ? swing * rb * 0.5 : 0) + r * rb / rat + (double) plugin.pad (p)["delay"] * 0.001 * bpm / 60.0);
+                        const double t0 = at * tpq, t1 = (at + rb / rat * 0.9) * tpq;
+                        seq.addEvent (juce::MidiMessage::noteOn (1, beat::firstNote + p, (juce::uint8) juce::jlimit (1, 127, v - r * 12)), t0);
+                        seq.addEvent (juce::MidiMessage::noteOff (1, beat::firstNote + p), t1);
+                    }
+                }
+        seq.updateMatchedPairs(); seq.sort();
+        juce::MidiFile mf; mf.setTicksPerQuarterNote (tpq); mf.addTrack (seq);
+        auto name = plugin.state.getProperty ("styleName", "").toString().fromLastOccurrenceOf (" / ", false, false).trim();
+        if (name.isEmpty()) name = "pattern";
+        auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AZ BEAT").getChildFile ("AZ BEAT " + juce::File::createLegalFileName (name) + ".mid");
+        f.getParentDirectory().createDirectory(); f.deleteFile();
+        juce::FileOutputStream os (f);
+        if (os.openedOk()) mf.writeTo (os);
+        return f;
+    }
+    void patternToMidi()
+    {
+        const auto src = writePatternMidi();
+        chooseFile (U ("Patternni MIDI fayl qilib saqlash"), "*.mid", true, [this, src] (juce::File f)
+        {
+            if (src.copyFileTo (f.withFileExtension ("mid"))) { info = U ("MIDI saqlandi: ") + f.withFileExtension ("mid").getFileName(); repaint(); }
+        });
+        info = U ("Maslahat: tepadagi \"MIDI \xe2\x87\xa9\" belgisini DAW trekiga sudrab tashlang");
+    }
+#else
     void patternToMidi()
     {
         te::AudioTrack* t = nullptr;
@@ -2032,6 +2078,8 @@ public:
         plugin.state.setProperty ("seqOn", false, plugin.um()); refresh();
         info = U ("Pattern MIDI klipga ko'chirildi (ichki SEQ o'chirildi \xe2\x80\x94 ikki marta chalmasligi uchun)");
     }
+
+#endif
 
 private:
     void timerCallback() override { if (ticks % 4 == 0) updateSlotButtons();
