@@ -34,7 +34,7 @@ jobs:
       - id: k
         name: Litsenziya ochiq kaliti (AZ-Beats)
         run: |
-          curl -fsSL -H "Accept: application/vnd.github.raw" "$KEY_URL" -o /tmp/key.txt
+          curl -fsSL --retry 3 -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github.raw" "$KEY_URL" -o /tmp/key.txt
           if ! grep -q ',' /tmp/key.txt && ! grep -q 'NONE' /tmp/key.txt; then echo "::error::Kalit fayli noto'g'ri"; exit 1; fi
           if cmp -s /tmp/key.txt Plugins/AZBeat/Resources/license_public_key.txt; then echo "changed=false" >> "$GITHUB_OUTPUT"; else
             cp /tmp/key.txt Plugins/AZBeat/Resources/license_public_key.txt
@@ -55,7 +55,7 @@ jobs:
       - name: Litsenziya ochiq kaliti
         shell: bash
         run: |
-          curl -fsSL -H "Accept: application/vnd.github.raw" "$KEY_URL" -o Resources/license_public_key.txt && head -c 40 Resources/license_public_key.txt
+          curl -fsSL --retry 3 -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github.raw" "$KEY_URL" -o Resources/license_public_key.txt && head -c 40 Resources/license_public_key.txt
       - name: JUCE
         shell: bash
         run: git clone --depth 1 --branch $JUCE_TAG https://github.com/juce-framework/JUCE.git JUCE
@@ -86,7 +86,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Litsenziya ochiq kaliti
         run: |
-          curl -fsSL -H "Accept: application/vnd.github.raw" "$KEY_URL" -o Resources/license_public_key.txt && head -c 40 Resources/license_public_key.txt
+          curl -fsSL --retry 3 -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github.raw" "$KEY_URL" -o Resources/license_public_key.txt && head -c 40 Resources/license_public_key.txt
       - name: JUCE
         run: git clone --depth 1 --branch $JUCE_TAG https://github.com/juce-framework/JUCE.git JUCE
       - name: "Configure (Universal - Intel + Apple Silicon)"
