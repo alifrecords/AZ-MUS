@@ -19,7 +19,7 @@ on:
 env:
   JUCE_TAG: 8.0.10
   PLUGIN_VERSION: 1.1.0
-  KEY_URL: https://raw.githubusercontent.com/alifrecords/AZ-Beats/main/config/license_public_key.txt
+  KEY_URL: https://api.github.com/repos/alifrecords/AZ-Beats/contents/config/license_public_key.txt
 
 permissions:
   contents: write
@@ -34,7 +34,7 @@ jobs:
       - id: k
         name: Litsenziya ochiq kaliti (AZ-Beats)
         run: |
-          curl -fsSL "$KEY_URL?t=$(date +%s)" -o /tmp/key.txt
+          curl -fsSL -H "Accept: application/vnd.github.raw" "$KEY_URL" -o /tmp/key.txt
           if ! grep -q ',' /tmp/key.txt && ! grep -q 'NONE' /tmp/key.txt; then echo "::error::Kalit fayli noto'g'ri"; exit 1; fi
           if cmp -s /tmp/key.txt Plugins/AZBeat/Resources/license_public_key.txt; then echo "changed=false" >> "$GITHUB_OUTPUT"; else
             cp /tmp/key.txt Plugins/AZBeat/Resources/license_public_key.txt
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Litsenziya ochiq kaliti
         shell: bash
-        run: curl -fsSL "$KEY_URL?t=$(date +%s)" -o Resources/license_public_key.txt && head -c 40 Resources/license_public_key.txt
+        run: curl -fsSL -H "Accept: application/vnd.github.raw" "$KEY_URL" -o Resources/license_public_key.txt && head -c 40 Resources/license_public_key.txt
       - name: JUCE
         shell: bash
         run: git clone --depth 1 --branch $JUCE_TAG https://github.com/juce-framework/JUCE.git JUCE
@@ -84,7 +84,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Litsenziya ochiq kaliti
-        run: curl -fsSL "$KEY_URL?t=$(date +%s)" -o Resources/license_public_key.txt && head -c 40 Resources/license_public_key.txt
+        run: curl -fsSL -H "Accept: application/vnd.github.raw" "$KEY_URL" -o Resources/license_public_key.txt && head -c 40 Resources/license_public_key.txt
       - name: JUCE
         run: git clone --depth 1 --branch $JUCE_TAG https://github.com/juce-framework/JUCE.git JUCE
       - name: "Configure (Universal - Intel + Apple Silicon)"
