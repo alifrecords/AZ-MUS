@@ -17,10 +17,14 @@ namespace az
 {
 namespace synth
 {
-constexpr int numLayers = 6;
+constexpr int numLayers = 6;            // rollar (generator qatlamlari): Bass, Pad, Lead, Pluck, Arp, Keys
+constexpr int maxLayers = 16;           // treklar: 6 asosiy + foydalanuvchi qo'shgan
 enum Layer { lBass = 0, lPad, lLead, lPluck, lArp, lKeys };
 inline const char* layerNames[] = { "Bass", "Akkord Pad", "Lead", "Pluck", "Arp", "Keys" };
 inline const juce::uint32 layerColours[] = { 0xfff2a33a, 0xff7c6cf0, 0xffe5484d, 0xff3bc9b0, 0xff4ad6ff, 0xffc38bff };
+inline const juce::uint32 extraColours[] = { 0xffff7eb6, 0xff8bd450, 0xffffd166, 0xff6c9cff, 0xffff8a5c, 0xff9be7e0, 0xffd29bff, 0xffb8b8c4, 0xfff28fb0, 0xff7ee0a0 };
+inline juce::Colour trackColour (int l) { return juce::Colour (l < numLayers ? layerColours[l] : extraColours[(l - numLayers) % 10]); }
+enum Source { srcSynth = 0, srcSample, srcVst };
 inline const char* noteNames[] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B" };
 inline juce::String noteName (int midi) { return juce::String (noteNames[((midi % 12) + 12) % 12]) + juce::String (midi / 12 - 1); }
 
@@ -414,7 +418,41 @@ struct LayerRT
     float cutoff = 2000, reso = 0.1f, envAmt = 0, fDecay = 0.3f;
     float a = 0.005f, d = 0.3f, s = 0.7f, r = 0.2f, glide = 0, drive = 0, width = 0, fx = 0;
     float level = 0.7f, sidechain = 0; bool mute = false, solo = false, on = true, lock = true, groove = true, human = false, mono = false;
+    int src = srcSynth, role = 0;                                  // manba; generator roli (-1 = qo'lda)
+    std::shared_ptr<const juce::AudioBuffer<float>> smp;           // audio sample (src == srcSample)
+    double smpRate = 48000; int root = 60; bool oneShot = false;
 };
+
+// audio sample'ning asosiy tonini aniqlash (NSDF avtokorrelyatsiya, 30..2000 Hz); -1 = aniqlanmadi
+inline int detectRootNote (const juce::AudioBuffer<float>& b, double sr)
+{
+    const int N = b.getNumSamples(); if (N < 2048 || sr <= 0) return -1;
+    const float* x = b.getReadPointer (0);
+    float pk = 0; for (int i = 0; i < N; ++i) pk = juce::jmax (pk, std::abs (x[i]));
+    if (pk < 1e-4f) return -1;
+    int on = 0; while (on < N && std::abs (x[on]) < pk * 0.1f) ++on;
+    const int W = juce::jmin (4096, (int) (sr * 0.09)), st = juce::jmin (N - W - 1, on + (int) (sr * 0.03));
+    if (st < 0) return -1;
+    const int minLag = juce::jmax (2, (int) (sr / 2000)), maxLag = juce::jmin (W / 2, (int) (sr / 30));
+    std::vector<float> nsdf ((size_t) maxLag + 1, 0.0f);
+    for (int lag = minLag; lag <= maxLag; ++lag)
+    {
+        double ac = 0, m = 0;
+        for (int i = 0; i < W - lag; ++i) { const float a = x[st + i], c = x[st + i + lag]; ac += a * c; m += a * a + c * c; }
+        nsdf[(size_t) lag] = m > 1e-12 ? (float) (2 * ac / m) : 0.0f;
+    }
+    float best = 0; for (int lag = minLag; lag <= maxLag; ++lag) best = juce::jmax (best, nsdf[(size_t) lag]);
+    if (best < 0.5f) return -1;
+    for (int lag = minLag + 1; lag < maxLag; ++lag)
+        if (nsdf[(size_t) lag] >= 0.88f * best && nsdf[(size_t) lag] >= nsdf[(size_t) lag - 1] && nsdf[(size_t) lag] >= nsdf[(size_t) lag + 1])
+        {
+            const float a = nsdf[(size_t) lag - 1], c = nsdf[(size_t) lag], d = nsdf[(size_t) lag + 1];
+            const float den = a - 2 * c + d; const double fl = lag + (std::abs (den) > 1e-9f ? 0.5 * (a - d) / den : 0.0);
+            const double f = sr / fl;
+            return juce::jlimit (12, 120, juce::roundToInt (69 + 12 * std::log2 (f / 440.0)));
+        }
+    return -1;
+}
 
 class Engine
 {
@@ -434,13 +472,13 @@ public:
         v->target = f;
         if (! legato || L.glide <= 0.0005f) v->freq = f;
         v->glideK = L.glide > 0.0005f ? (float) std::exp (-1.0 / (L.glide * rate)) : 0.0f;
-        v->L = L; v->layer = layer; v->vel = vel / 127.0f; v->delay = offset; v->gate = durSamples; v->age = 0;
+        v->L = L; v->layer = layer; v->vel = vel / 127.0f; v->delay = offset; v->gate = L.smp != nullptr && L.oneShot ? -1.0 : durSamples; v->age = 0;
         v->release = false; v->active = true;
         if (! legato)
         {
             v->env = 0; v->stage = 0; v->fenv = 1; v->fmIdx = 1;
             for (int i = 0; i < 7; ++i) v->ph[i] = rndf.nextFloat();
-            v->subPh = 0; v->s1[0] = v->s1[1] = v->s2[0] = v->s2[1] = 0;
+            v->subPh = 0; v->s1[0] = v->s1[1] = v->s2[0] = v->s2[1] = 0; v->spos = 0;
         }
     }
     // L/R: quruq chiqish, FL/FR: reverb'ga yuborish
@@ -481,6 +519,18 @@ public:
                 // osc
                 float l = 0, r = 0;
                 const double inc = v.freq / rate;
+                if (P.smp != nullptr)
+                {   // audio sample: nota balandligiga qarab tezlik
+                    const auto& sb = *P.smp; const int SN = sb.getNumSamples();
+                    const int ip = (int) v.spos;
+                    if (ip + 1 >= SN) { v.active = false; break; }
+                    const float fr = (float) (v.spos - ip);
+                    const float* c0 = sb.getReadPointer (0); const float* c1 = sb.getReadPointer (juce::jmin (1, sb.getNumChannels() - 1));
+                    l = (c0[ip] + (c0[ip + 1] - c0[ip]) * fr) * 4.5f; r = (c1[ip] + (c1[ip + 1] - c1[ip]) * fr) * 4.5f;
+                    v.spos += P.smpRate / rate * v.freq / (440.0 * std::pow (2.0, (P.root - 69) / 12.0));
+                }
+                else
+                {
                 for (int u = 0; u < U; ++u)
                 {
                     const double dt = inc * det[u];
@@ -499,6 +549,7 @@ public:
                     l += s * panL[u]; r += s * panR[u];
                 }
                 l *= dur * 1.4f; r *= dur * 1.4f;
+                }
                 if (P.sub > 0) { const float sb = std::sin ((float) v.subPh * 6.2831853f) * P.sub; v.subPh += inc * 0.5; if (v.subPh >= 1) v.subPh -= 1; l += sb; r += sb; }
                 if (P.noise > 0) { const float nz = (rndf.nextFloat() * 2 - 1) * P.noise; l += nz; r += nz; }
                 // filtr (2-qutbli SVF LP), envelope bilan
@@ -511,7 +562,7 @@ public:
                     v.s1[ch] = 2 * v1 - v.s1[ch]; v.s2[ch] = 2 * v2 - v.s2[ch];
                     return v2;
                 };
-                l = svf (l, 0); r = svf (r, 1);
+                if (P.smp == nullptr || P.cutoff < 13900.0f) { l = svf (l, 0); r = svf (r, 1); }
                 if (P.drive > 0.001f) { const float dg = 1 + P.drive * 5; l = std::tanh (l * dg) / std::sqrt (dg); r = std::tanh (r * dg) / std::sqrt (dg); }
                 // sidechain
                 if (kAt >= 0 && i == kAt) duck = 1.0f;
@@ -527,12 +578,15 @@ public:
             v.delay = juce::jmax (0, v.delay - n);
             peaks[v.layer] = juce::jmax (peaks[v.layer], vpk);
         }
-        for (int l = 0; l < numLayers; ++l) { layerPeak[l] = juce::jmax (peaks[l], layerPeak[l].load() * 0.9f); peaks[l] = 0; }
+        for (int l = 0; l < maxLayers; ++l) { layerPeak[l] = juce::jmax (peaks[l], layerPeak[l].load() * 0.9f); peaks[l] = 0; }
         // umumiy sidechain holati (kick bo'lmasa ham so'nadi)
         if (kAt >= 0) duckState = std::pow (duckK, (float) (n - kAt));
         else duckState *= std::pow (duckK, (float) n);
     }
-    std::atomic<float> layerPeak[numLayers] {};
+    std::atomic<float> layerPeak[maxLayers] {};
+    int pendingKick() const { return kickAt; }
+    double sampleRate() const { return rate; }
+    float duckCoeff() const { return duckK; }
 private:
     static float blep (double t, double dt)
     {
@@ -544,21 +598,21 @@ private:
     struct Voice
     {
         bool active = false, release = false; int layer = 0, delay = 0, stage = 0;
-        double freq = 440, target = 440, ph[7] {}, subPh = 0, gate = -1, age = 0; float glideK = 0;
+        double freq = 440, target = 440, ph[7] {}, subPh = 0, gate = -1, age = 0, spos = 0; float glideK = 0;
         float env = 0, fenv = 1, fmIdx = 1, vel = 1, s1[2] {}, s2[2] {};
         LayerRT L;
     };
     std::array<Voice, 40> voices; unsigned steal = 0;
-    double rate = 48000; float duckState = 0, duckK = 0.999f, peaks[numLayers] {}; int kickAt = -1;
+    double rate = 48000; float duckState = 0, duckK = 0.999f, peaks[maxLayers] {}; int kickAt = -1;
     juce::Random rndf;
 };
 
 // audio oqimi uchun synth holati
 struct Snap
 {
-    LayerRT layers[numLayers];
-    NoteList notes[numParts][numLayers];
-    bool anySolo = false, songMode = false, enabled = true; int preview = 1, bpb = 4; float swing = 0;
+    LayerRT layers[maxLayers];
+    NoteList notes[numParts][maxLayers];
+    bool anySolo = false, songMode = false, enabled = true; int preview = 1, bpb = 4, count = numLayers; float swing = 0;
 };
 } // namespace synth
 } // namespace az

@@ -54,7 +54,9 @@ inline juce::String featureTitle (const juce::String& f)
         { "midi_drag", "MIDI'ni DAW'ga sudrash" }, { "humanize", "Humanize" }, { "kit_load", "Kit ochish" }, { "kit_save", "Kitni saqlash" },
         { "sample_load", "O'z sample'laringizni yuklash" }, { "mario", "M.A.R.I.O. generator" }, { "style", "Barcha ritm uslublari" },
         { "slots", "Pattern slotlari 3\xe2\x80\x93" "12" }, { "synth_layers", "AZ SYNTH: Lead, Pluck, Arp, Keys" },
-        { "synth_variants", "AZ SYNTH: cheksiz variantlar" }, { "synth_midi", "AZ SYNTH: MIDI \xe2\x86\x92 DAW" } };
+        { "synth_variants", "AZ SYNTH: cheksiz variantlar" }, { "synth_midi", "AZ SYNTH: MIDI \xe2\x86\x92 DAW" },
+        { "synth_tracks", "AZ SYNTH: yangi treklar (16 tagacha)" }, { "synth_sample", "AZ SYNTH: o'z audio sample'laringiz" },
+        { "synth_vst", "AZ SYNTH: VST instrumentlar (Nexus, Spire, Serum...)" } };
     if (auto it = m.find (f); it != m.end()) return juce::String::fromUTF8 (it->second);
     return f;
 }

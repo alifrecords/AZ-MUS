@@ -18,7 +18,7 @@ on:
 
 env:
   JUCE_TAG: 8.0.10
-  PLUGIN_VERSION: 1.2.0
+  PLUGIN_VERSION: 1.3.0
   KEY_URL: https://api.github.com/repos/alifrecords/AZ-Beats/contents/config/license_public_key.txt
 
 permissions:
@@ -121,7 +121,8 @@ jobs:
             AZ BEAT — beat mashinasi, VST3 / AU instrument (Azimxodjayev Music)
             Windows: AZ-BEAT-Windows.zip ichidagi AZ-BEAT-Setup.exe (VST3 avtomatik o'rnatiladi)
             macOS: AZ-BEAT-macOS.zip — AU (Logic) + VST3, ORNATISH.txt ni o'qing
-            Yangi: AZ SYNTH — tepadagi "SYNTH" tabi. Beat tahlili, 14 janr, Bass/Pad/Lead/Pluck/Arp/Keys, kuplet-naqorat tuzilmasi, akkordlar, notalar, MIDI → DAW.
+            AZ SYNTH ("SYNTH" tabi): beat tahlili, 14 janr, kuplet-naqorat tuzilmasi, akkordlar, MIDI → DAW.
+            1.3.0: yangi treklar (16 tagacha), trekka o'z audio sample'ingiz (asosiy nota avtomatik aniqlanadi), trek ichida VST3/AU instrument (Nexus, Spire, Serum...) — oynasi ochiladi, holati loyiha bilan saqlanadi; notalar maydonida zoom, grid (1/4...1/32, triol), o'lchov chizg'ichi, notani ko'chirish va uzaytirish.
             DEMO: 8 pad, 2 pattern sloti. PRO oylik obuna: plagin tepasidagi "DEMO" tugmasi → tarif → to'lov; tasdiqlangach plagin o'zi PRO bo'ladi.
           files: |
             AZ-BEAT-Windows/AZ-BEAT-Windows.zip

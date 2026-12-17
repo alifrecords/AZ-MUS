@@ -4,7 +4,7 @@
 #  JUCE: -DJUCE_DIR=<yo'l> yoki ./JUCE papkasi (CI avtomatik yuklaydi)
 # =============================================================================
 cmake_minimum_required(VERSION 3.22)
-project(AZBEAT VERSION 1.2.0)
+project(AZBEAT VERSION 1.3.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -63,6 +63,10 @@ target_compile_definitions(AZBEAT PUBLIC
     JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_DISPLAY_SPLASH_SCREEN=0
     JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_PLUGINHOST_LADSPA=0
+    JUCE_PLUGINHOST_LV2=0
     JUCE_MODAL_LOOPS_PERMITTED=1)
 
 target_link_libraries(AZBEAT

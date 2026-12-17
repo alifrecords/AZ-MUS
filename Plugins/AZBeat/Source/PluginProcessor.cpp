@@ -119,6 +119,7 @@ public:
     void getStateInformation (juce::MemoryBlock& dest) override
     {
         auto st = plugin->state.createCopy();
+        plugin->writeHostStates (st);   // trekdagi VST instrumentlar holati
         st.setProperty ("uiScale", uiScale, nullptr);
         if (auto x = st.createXml()) copyXmlToBinary (*x, dest);
     }
