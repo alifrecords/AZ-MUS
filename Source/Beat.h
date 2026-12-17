@@ -915,7 +915,15 @@ public:
     struct VstEntry { juce::String name, format, id; };
     juce::AudioPluginFormatManager& pluginFormats()
     {
-        if (fmtMgr == nullptr) { fmtMgr = std::make_unique<juce::AudioPluginFormatManager>(); fmtMgr->addDefaultFormats(); }
+        if (fmtMgr == nullptr)
+        {
+            fmtMgr = std::make_unique<juce::AudioPluginFormatManager>();
+           #ifdef JUCE_AUDIO_PROCESSORS_HEADLESS_H_INCLUDED
+            juce::addDefaultFormatsToManager (*fmtMgr);   // JUCE 8.1+ (AZ MUS dvigateli)
+           #else
+            fmtMgr->addDefaultFormats();
+           #endif
+        }
         return *fmtMgr;
     }
     // kompyuterdagi instrumentlar ro'yxati — plaginlar yuklanmaydi (tez va xavfsiz), faqat fayl / komponent nomlari
