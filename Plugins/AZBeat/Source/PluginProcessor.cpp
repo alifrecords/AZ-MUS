@@ -202,6 +202,16 @@ public:
             juce::PopupMenu m; for (int pc : { 60, 70, 80, 90, 100, 110, 125 }) m.addItem (pc, juce::String (pc) + "%", true, std::abs (scale * 100 - pc) < 1);
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&zPct), [this] (int r) { if (r > 0) setScale (r / 100.0); });
         };
+        for (auto* b : { &tabBeat, &tabSynth })
+        {
+            addAndMakeVisible (b); b->getProperties().set ("radius", 5.0f); b->setWantsKeyboardFocus (false);
+            b->setRadioGroupId (77); b->setClickingTogglesState (true);
+            b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff2a33a)); b->setColour (juce::TextButton::textColourOnId, juce::Colour (0xff141414));
+        }
+        tabBeat.setButtonText ("BEAT"); tabSynth.setButtonText ("SYNTH");
+        tabBeat.setToggleState (true, juce::dontSendNotification);
+        tabBeat.onClick = [this] { showSynth (false); };
+        tabSynth.onClick = [this] { showSynth (true); };
         addAndMakeVisible (licB); licB.getProperties().set ("radius", 5.0f); licB.setWantsKeyboardFocus (false);
         licB.onClick = [this] { azgate::track ("account_open"); showAccount ({}); };
         updateLicButton();
@@ -226,6 +236,7 @@ public:
         proc.service->removeListener (this);
         proc.service->editorClosed();
         account.reset();
+        synthView.reset();
         content.reset();
         if (--openEditors() == 0) juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
         setLookAndFeel (nullptr);
@@ -251,7 +262,9 @@ public:
         scale = juce::jlimit (0.5, 1.5, juce::jmin ((double) getWidth() / contentW, (double) (getHeight() - barH) / contentH));
         proc.uiScale = scale;
         auto bar = getLocalBounds().removeFromTop (barH).reduced (6, 5);
-        bar.removeFromLeft (180);
+        bar.removeFromLeft (172);
+        tabBeat.setBounds (bar.removeFromLeft (58)); bar.removeFromLeft (4);
+        tabSynth.setBounds (bar.removeFromLeft (64)); bar.removeFromLeft (10);
         zIn.setBounds (bar.removeFromRight (24)); bar.removeFromRight (2);
         zPct.setBounds (bar.removeFromRight (48)); bar.removeFromRight (2);
         zOut.setBounds (bar.removeFromRight (24)); bar.removeFromRight (10);
@@ -264,6 +277,11 @@ public:
         {
             content->setTransform (juce::AffineTransform::scale ((float) scale).translated (0.0f, (float) barH));
             content->setBounds (0, 0, contentW, contentH);
+        }
+        if (synthView)
+        {
+            synthView->setTransform (juce::AffineTransform::scale ((float) scale).translated (0.0f, (float) barH));
+            synthView->setBounds (0, 0, contentW, contentH);
         }
         if (account) account->setBounds (getLocalBounds());
     }
@@ -283,6 +301,22 @@ private:
         header = content->frameHeader();
         if (header != nullptr) addAndMakeVisible (header);
         resized();
+    }
+    void showSynth (bool on)
+    {
+        if (on && synthView == nullptr && proc.plugin != nullptr)
+        {
+            synthView = std::make_unique<az::SynthEditor> (*proc.plugin);
+            addChildComponent (*synthView);
+            azgate::track ("synth_open");
+        }
+        if (synthView) synthView->setVisible (on);
+        if (content) content->setVisible (! on);
+        if (header) header->setVisible (! on);
+        midiChip.setVisible (! on);
+        if (on && synthView) synthView->refreshAll();
+        resized();
+        if (account) account->toFront (false);
     }
     // ---- obuna (AzService::Listener)
     void serviceChanged() override { updateLicButton(); if (account) account->refresh(); if (content) content->repaint(); }
@@ -332,7 +366,7 @@ private:
     void applySize() { setSize ((int) std::round (contentW * scale), (int) std::round (contentH * scale) + barH); }
     void timerCallback() override
     {
-        if (const int v = proc.stateVersion.load(); v != lastVersion) { lastVersion = v; buildContent(); }   // DAW loyihasi yuklandi
+        if (const int v = proc.stateVersion.load(); v != lastVersion) { lastVersion = v; buildContent(); showSynth (tabSynth.getToggleState()); }   // DAW loyihasi yuklandi
         repaint (statusR);
         if (toastL.isVisible() && juce::Time::getMillisecondCounter() > toastUntil) toastL.setVisible (false);
     }
@@ -353,7 +387,8 @@ private:
     std::unique_ptr<BeatEditor> content;
     juce::Component* header = nullptr;
     MidiDragChip midiChip;
-    juce::TextButton zOut, zIn, zPct, licB;
+    juce::TextButton zOut, zIn, zPct, licB, tabBeat, tabSynth;
+    std::unique_ptr<az::SynthEditor> synthView;
     std::unique_ptr<AzAccountOverlay> account;
     juce::Label toastL; juce::uint32 toastUntil = 0;
     juce::Rectangle<int> statusR;

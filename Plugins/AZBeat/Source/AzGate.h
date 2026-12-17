@@ -42,6 +42,9 @@ inline bool allow (const char* f)
 inline bool padAllowed (int p)    { return p < freePads || pro.load (std::memory_order_relaxed); }
 inline bool slotAllowed (int i)   { return i < freeSlots || pro.load (std::memory_order_relaxed); }
 inline bool styleAllowed (int i)  { return i < freeStyles || pro.load (std::memory_order_relaxed); }
+// AZ SYNTH: DEMO'da Bass va Akkord Pad, 3 ta variant
+constexpr int freeSynthLayers = 2, freeVariants = 3;
+inline bool synthLayerAllowed (int l) { return l < freeSynthLayers || pro.load (std::memory_order_relaxed); }
 
 // to'lov oynasida ko'rsatiladigan nom
 inline juce::String featureTitle (const juce::String& f)
@@ -50,7 +53,8 @@ inline juce::String featureTitle (const juce::String& f)
         { "pads_9_20", "Pad 9\xe2\x80\x93" "20" }, { "slice", "Slice loop" }, { "pattern_midi", "Pattern \xe2\x86\x92 MIDI" },
         { "midi_drag", "MIDI'ni DAW'ga sudrash" }, { "humanize", "Humanize" }, { "kit_load", "Kit ochish" }, { "kit_save", "Kitni saqlash" },
         { "sample_load", "O'z sample'laringizni yuklash" }, { "mario", "M.A.R.I.O. generator" }, { "style", "Barcha ritm uslublari" },
-        { "slots", "Pattern slotlari 3\xe2\x80\x93" "12" } };
+        { "slots", "Pattern slotlari 3\xe2\x80\x93" "12" }, { "synth_layers", "AZ SYNTH: Lead, Pluck, Arp, Keys" },
+        { "synth_variants", "AZ SYNTH: cheksiz variantlar" }, { "synth_midi", "AZ SYNTH: MIDI \xe2\x86\x92 DAW" } };
     if (auto it = m.find (f); it != m.end()) return juce::String::fromUTF8 (it->second);
     return f;
 }
