@@ -51,13 +51,13 @@ jobs:
         working-directory: Plugins/AZBeat/JUCE/extras/Projucer/Builds/LinuxMakefile
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q libfreetype-dev libfontconfig1-dev libcurl4-openssl-dev
+          sudo apt-get install -y -q libfreetype-dev libfontconfig1-dev libcurl4-openssl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libxext-dev libasound2-dev libgl1-mesa-dev
           make CONFIG=Release -j4
           mkdir -p ~/projucer && cp build/Projucer ~/projucer/
 
       - name: Android Studio loyihasini yaratish (Projucer --resave)
         run: |
-          sudo apt-get install -y -q xvfb libfreetype6 libfontconfig1
+          sudo apt-get install -y -q xvfb libfreetype6 libfontconfig1 libx11-6 libxext6 libxrandr2 libxinerama1 libxcursor1 libasound2t64 || sudo apt-get install -y -q xvfb
           xvfb-run -a ~/projucer/Projucer --resave Plugins/AZBeat/Android/AZBEAT.jucer
           ls Plugins/AZBeat/Android/Builds/Android
 
