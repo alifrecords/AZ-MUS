@@ -2972,7 +2972,12 @@ private:
     {
         chooser = std::make_unique<juce::FileChooser> (title, juce::File::getSpecialLocation (juce::File::userMusicDirectory), pattern);
         const int fl = (save ? juce::FileBrowserComponent::saveMode : juce::FileBrowserComponent::openMode) | juce::FileBrowserComponent::canSelectFiles;
-        chooser->launchAsync (fl, [cb] (const juce::FileChooser& fc) { if (fc.getResult() != juce::File()) cb (fc.getResult()); });
+        chooser->launchAsync (fl, [cb, save] (const juce::FileChooser& fc)
+        {
+            if (save) { az::chooserSave (fc, cb); return; }
+            auto files = az::chooserFiles (fc);
+            if (! files.isEmpty()) cb (files[0]);
+        });
     }
     AzBeatPlugin& plugin; int sel = 0, dragMode = 0, dragP = 0, dragS = 0, dragVel = 100, lastStep = -2, dropHint = -1; bool paintOn = true;
     juce::uint32 lastHitPaint = 0; int ticks = 0;

@@ -403,3 +403,73 @@ namespace az
         }
     };
 }
+
+// =============================================================================
+//  Fayl tanlash oynasi natijasi — Android'da tanlangan fayl "content://" manzil bo'ladi:
+//  ochishda u vaqtinchalik faylga ko'chiriladi, saqlashda vaqtinchalik fayl yozilib, so'ng tanlangan joyga ko'chiriladi.
+//  Kompyuterda (Windows / macOS / Linux) oddiy getResults() bilan bir xil.
+// =============================================================================
+namespace az
+{
+   #if JUCE_ANDROID || AZ_MOBILE_UI
+    inline juce::File mobileImportDir()
+    {
+        auto d = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("AZ BEAT").getChildFile ("import");
+        d.createDirectory();
+        return d;
+    }
+    inline juce::String mobileDocName (const juce::URL& u, const juce::String& fallback)
+    {
+        auto n = juce::AndroidDocument::fromDocument (u).getInfo().getName();
+        if (n.isEmpty()) n = u.getFileName();
+        n = juce::File::createLegalFileName (n);
+        return n.isNotEmpty() ? n : fallback;
+    }
+   #endif
+
+    inline juce::Array<juce::File> chooserFiles (const juce::FileChooser& fc)
+    {
+       #if JUCE_ANDROID || AZ_MOBILE_UI
+        juce::Array<juce::File> out;
+        for (auto& u : fc.getURLResults())
+        {
+            if (u.isLocalFile()) { out.add (u.getLocalFile()); continue; }
+            auto doc = juce::AndroidDocument::fromDocument (u);
+            auto f = mobileImportDir().getChildFile (mobileDocName (u, "sample.wav"));
+            if (auto in = doc.createInputStream())
+            {
+                f.deleteFile();
+                juce::FileOutputStream os (f);
+                if (os.openedOk()) { os.writeFromInputStream (*in, -1); os.flush(); out.add (f); }
+            }
+        }
+        return out;
+       #else
+        return fc.getResults();
+       #endif
+    }
+
+    // saqlash: cb vaqtinchalik faylga yozadi, keyin u tanlangan joyga ko'chiriladi (Android)
+    inline void chooserSave (const juce::FileChooser& fc, const std::function<void (juce::File)>& write)
+    {
+       #if JUCE_ANDROID || AZ_MOBILE_UI
+        const auto u = fc.getURLResult();
+        if (u.isEmpty()) return;
+        if (u.isLocalFile()) { write (u.getLocalFile()); return; }
+        auto tmp = mobileImportDir().getChildFile ("save_" + mobileDocName (u, "AZ BEAT.xml"));
+        const auto stem = tmp.getFileNameWithoutExtension();
+        for (auto& old : tmp.getParentDirectory().findChildFiles (juce::File::findFiles, false, stem + "*")) old.deleteFile();
+        write (tmp);
+        if (! tmp.existsAsFile())   // yozuvchi kengaytmani o'zgartirgan bo'lsa (.azkit, .mid)
+        {
+            auto found = tmp.getParentDirectory().findChildFiles (juce::File::findFiles, false, stem + "*");
+            if (found.isEmpty()) return;
+            tmp = found[0];
+        }
+        if (auto os = juce::AndroidDocument::fromDocument (u).createOutputStream())
+            if (juce::FileInputStream in (tmp); in.openedOk()) { os->writeFromInputStream (in, -1); os->flush(); }
+       #else
+        if (fc.getResult() != juce::File()) write (fc.getResult());
+       #endif
+    }
+}

@@ -8,6 +8,12 @@
 // =============================================================================
 #define AZ_BEAT_PLUGIN 1
 #include "PluginShim.h"
+// Telefon / planshet (Android): AZ BEAT oynasi ekran eniga moslanadi va pastga suriladi
+#if JUCE_ANDROID || JUCE_IOS || AZ_MOBILE_UI
+ #define AZ_MOBILE 1
+#else
+ #define AZ_MOBILE 0
+#endif
 #include "Beat.h"
 #include "AzAccount.h"
 
@@ -191,6 +197,14 @@ public:
     {
         setLookAndFeel (&lnf);
         if (openEditors()++ == 0) juce::LookAndFeel::setDefaultLookAndFeel (&sharedLnf());   // popup menyular ham AZ uslubida
+       #if AZ_MOBILE
+        addAndMakeVisible (view);
+        view.setViewedComponent (&stageComp, false);
+        view.setScrollBarsShown (true, true);
+        view.setScrollBarThickness (22);
+        view.setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::never);   // barmoq bilan pad / knob bosilganda oyna surilib ketmasin
+        stageComp.onChildBounds = [this] (juce::Component* c) { contentResized (c); };
+       #endif
         buildContent();
         addAndMakeVisible (midiChip);
         midiChip.makeFile = [this] { return content ? content->writePatternMidi() : juce::File(); };
@@ -200,8 +214,16 @@ public:
         zIn.onClick  = [this] { azgate::track ("zoom"); setScale (scale + 0.1); };
         zPct.onClick = [this]
         {
-            juce::PopupMenu m; for (int pc : { 60, 70, 80, 90, 100, 110, 125 }) m.addItem (pc, juce::String (pc) + "%", true, std::abs (scale * 100 - pc) < 1);
+            juce::PopupMenu m;
+           #if AZ_MOBILE
+            m.addItem (1, juce::String::fromUTF8 ("Ekranga moslash"), true, autoFit);
+            m.addSeparator();
+            for (int pc : { 40, 50, 60, 70, 80, 90, 100, 110, 125 }) m.addItem (pc, juce::String (pc) + "%", true, ! autoFit && std::abs (scale * 100 - pc) < 1);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&zPct), [this] (int r) { if (r == 1) { autoFit = true; resized(); } else if (r > 1) setScale (r / 100.0); });
+           #else
+            for (int pc : { 60, 70, 80, 90, 100, 110, 125 }) m.addItem (pc, juce::String (pc) + "%", true, std::abs (scale * 100 - pc) < 1);
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&zPct), [this] (int r) { if (r > 0) setScale (r / 100.0); });
+           #endif
         };
         for (auto* b : { &tabBeat, &tabSynth })
         {
@@ -225,7 +247,13 @@ public:
         proc.service->addListener (this);
         proc.service->editorOpened();
         setResizable (true, true);
+       #if AZ_MOBILE
+        midiChip.setVisible (false);      // telefonda DAW'ga sudrash yo'q
+        setResizeLimits (200, 200, 10000, 10000);   // oyna butun ekranni egallaydi
+        setSize (960, 440);                          // boshlang'ich o'lcham (telefonda darhol to'liq ekranga yoyiladi)
+       #else
         setResizeLimits ((int) (contentW * 0.5), (int) (contentH * 0.5) + barH, (int) (contentW * 1.5), (int) (contentH * 1.5) + barH);
+       #endif
         scale = juce::jlimit (0.5, 1.5, proc.uiScale);
         applySize();
         lastVersion = proc.stateVersion.load();
@@ -250,8 +278,13 @@ public:
         g.setGradientFill (juce::ColourGradient (bg2, 0, 0, bg1, 0, (float) barH, false)); g.fillRect (bar);
         g.setColour (juce::Colours::white.withAlpha (0.07f)); g.drawHorizontalLine (barH - 1, 0, (float) getWidth());
         logoMark (g, { 9, 6, 24, 24 });
-        label (g, "AZ BEAT", { 40, 4, 120, 16 }, 13.5f, juce::Colours::white, juce::Justification::centredLeft, 800);
-        caps (g, "AZIMXODJAYEV MUSIC", { 40, 20, 140, 11 }, 7.5f, dim);
+       #if AZ_MOBILE
+        if (getWidth() >= 900)
+       #endif
+        {
+            label (g, "AZ BEAT", { 40, 4, 120, 16 }, 13.5f, juce::Colours::white, juce::Justification::centredLeft, 800);
+            caps (g, "AZIMXODJAYEV MUSIC", { 40, 20, 140, 11 }, 7.5f, dim);
+        }
         const bool hp = proc.hostIsPlaying.load(), ip = proc.edit.transport.internalPlay.load();
         const auto s = hp ? juce::String::fromUTF8 ("DAW \xe2\x96\xb6 ") + juce::String (proc.edit.tempoSequence.tempo.getBpm(), 1) + " BPM"
                           : ip ? juce::String::fromUTF8 ("Ichki \xe2\x96\xb6 ") + juce::String (proc.edit.tempoSequence.tempo.getBpm(), 1) + " BPM"
@@ -260,20 +293,35 @@ public:
     }
     void resized() override
     {
+       #if AZ_MOBILE
+        const bool wide = getWidth() >= 900;
+        auto bar = getLocalBounds().removeFromTop (barH).reduced (6, 5);
+        bar.removeFromLeft (wide ? 172 : 34);
+       #else
         scale = juce::jlimit (0.5, 1.5, juce::jmin ((double) getWidth() / contentW, (double) (getHeight() - barH) / contentH));
         proc.uiScale = scale;
         auto bar = getLocalBounds().removeFromTop (barH).reduced (6, 5);
         bar.removeFromLeft (172);
+       #endif
         tabBeat.setBounds (bar.removeFromLeft (58)); bar.removeFromLeft (4);
         tabSynth.setBounds (bar.removeFromLeft (64)); bar.removeFromLeft (10);
         zIn.setBounds (bar.removeFromRight (24)); bar.removeFromRight (2);
         zPct.setBounds (bar.removeFromRight (48)); bar.removeFromRight (2);
         zOut.setBounds (bar.removeFromRight (24)); bar.removeFromRight (10);
+       #if AZ_MOBILE
+        licB.setBounds (bar.removeFromRight (60)); bar.removeFromRight (6);
+        statusR = bar.removeFromRight (wide ? 150 : 84); bar.removeFromRight (6);
+        if (header != nullptr) header->setBounds (bar);
+        layoutStage();
+        zPct.setButtonText (autoFit ? juce::String::fromUTF8 ("Fit") : juce::String (juce::roundToInt (scale * 100)) + "%");
+       #else
         midiChip.setBounds (bar.removeFromRight (70)); bar.removeFromRight (10);
         licB.setBounds (bar.removeFromRight (66)); bar.removeFromRight (8);
         statusR = bar.removeFromRight (150); bar.removeFromRight (8);
         if (header != nullptr) header->setBounds (bar);
         zPct.setButtonText (juce::String (juce::roundToInt (scale * 100)) + "%");
+       #endif
+       #if ! AZ_MOBILE
         if (content)
         {
             content->setTransform (juce::AffineTransform::scale ((float) scale).translated (0.0f, (float) barH));
@@ -284,10 +332,44 @@ public:
             synthView->setTransform (juce::AffineTransform::scale ((float) scale).translated (0.0f, (float) barH));
             synthView->setBounds (0, 0, contentW, contentH);
         }
+       #endif
         if (account) account->setBounds (getLocalBounds());
     }
 
 private:
+   #if AZ_MOBILE
+    // ekran eniga sig'adigan masshtab: AZ BEAT bo'limlari pastga suriladi (o'ngdagi keng polosa bilan)
+    void layoutStage()
+    {
+        auto area = getLocalBounds().withTrimmedTop (barH);
+        view.setBounds (area);
+        const int sb = view.getScrollBarThickness();
+        const double fit = juce::jlimit (0.25, 1.5, (double) (area.getWidth() - sb) / juce::jmax (1, contentW));
+        if (autoFit) scale = fit;
+        const int w = (int) std::round (contentW * scale), h = (int) std::round (contentH * scale);
+        if (stageComp.getWidth() != w || stageComp.getHeight() != h) stageComp.setSize (w, h);
+        for (juce::Component* c : { (juce::Component*) content.get(), (juce::Component*) synthView.get() })
+            if (c != nullptr)
+            {
+                c->setTransform (juce::AffineTransform::scale ((float) scale));
+                if (c->getWidth() != contentW || c->getHeight() != contentH) c->setBounds (0, 0, contentW, contentH);
+            }
+    }
+    void contentResized (juce::Component* c)
+    {
+        if (content == nullptr || c != content.get() || content->getHeight() == contentH) return;
+        contentH = content->getHeight();
+        layoutStage();
+    }
+    struct Stage : public juce::Component
+    {
+        std::function<void (juce::Component*)> onChildBounds;
+        void childBoundsChanged (juce::Component* c) override { if (onChildBounds) onChildBounds (c); }
+    };
+    juce::Component& stage() { return stageComp; }
+   #else
+    juce::Component& stage() { return *this; }
+   #endif
     static int& openEditors() { static int n = 0; return n; }
     static az::LookAndFeel& sharedLnf() { static az::LookAndFeel l; return l; }
     void buildContent()
@@ -297,7 +379,7 @@ private:
         auto ed = proc.plugin->createEditor();
         content.reset (dynamic_cast<BeatEditor*> (ed.release()));
         if (content == nullptr) return;
-        addAndMakeVisible (*content);
+        stage().addAndMakeVisible (*content);
         contentW = content->getWidth(); contentH = content->getHeight();
         header = content->frameHeader();
         if (header != nullptr) addAndMakeVisible (header);
@@ -308,13 +390,13 @@ private:
         if (on && synthView == nullptr && proc.plugin != nullptr)
         {
             synthView = std::make_unique<az::SynthEditor> (*proc.plugin);
-            addChildComponent (*synthView);
+            stage().addChildComponent (*synthView);
             azgate::track ("synth_open");
         }
         if (synthView) synthView->setVisible (on);
         if (content) content->setVisible (! on);
         if (header) header->setVisible (! on);
-        midiChip.setVisible (! on);
+        midiChip.setVisible (! on && ! AZ_MOBILE);
         if (on && synthView) synthView->refreshAll();
         resized();
         if (account) account->toFront (false);
@@ -363,8 +445,13 @@ private:
         setResizeLimits ((int) (contentW * 0.5), (int) (contentH * 0.5) + barH, (int) (contentW * 1.5), (int) (contentH * 1.5) + barH);
         applySize();
     }
+   #if AZ_MOBILE
+    void setScale (double s) { autoFit = false; scale = juce::jlimit (0.25, 1.5, s); resized(); }
+    void applySize() { resized(); }
+   #else
     void setScale (double s) { scale = juce::jlimit (0.5, 1.5, s); applySize(); }
     void applySize() { setSize ((int) std::round (contentW * scale), (int) std::round (contentH * scale) + barH); }
+   #endif
     void timerCallback() override
     {
         if (const int v = proc.stateVersion.load(); v != lastVersion) { lastVersion = v; buildContent(); showSynth (tabSynth.getToggleState()); }   // DAW loyihasi yuklandi
@@ -385,6 +472,11 @@ private:
 
     AzBeatProcessor& proc;
     az::LookAndFeel lnf;
+   #if AZ_MOBILE
+    juce::Viewport view;
+    Stage stageComp;
+    bool autoFit = true;
+   #endif
     std::unique_ptr<BeatEditor> content;
     juce::Component* header = nullptr;
     MidiDragChip midiChip;

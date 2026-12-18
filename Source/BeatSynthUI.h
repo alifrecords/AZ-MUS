@@ -735,7 +735,7 @@ private:
         auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | (many ? juce::FileBrowserComponent::canSelectMultipleItems : 0);
         chooser->launchAsync (flags, [this, l, many] (const juce::FileChooser& fc)
         {
-            auto files = fc.getResults(); if (files.isEmpty()) return;
+            auto files = az::chooserFiles (fc); if (files.isEmpty()) return;
             tree().setProperty ("lastSmpDir", files[0].getParentDirectory().getFullPathName(), nullptr);
             if (many || l < 0) addSampleTracks (files);
             else loadSampleInto (l, files[0]);
@@ -778,6 +778,12 @@ private:
     // ---- VST tanlash
     void vstMenu (int l)
     {
+       #if JUCE_ANDROID || JUCE_IOS
+        juce::ignoreUnused (l);
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "AZ SYNTH",
+            juce::String::fromUTF8 ("Telefonda tashqi VST instrumentlar ishlamaydi. Trek uchun AZ SYNTH yoki o'z audio sample'ingizni tanlang."));
+        return;
+       #endif
         if (! azgate::allow ("synth_vst")) { repaint(); return; }
         const auto& list = plugin.listVstInstruments();
         juce::PopupMenu m;

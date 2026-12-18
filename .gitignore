@@ -4,3 +4,5 @@ te
 asiosdk/
 Plugins/AZBeat/JUCE/
 Plugins/AZBeat/build/
+Plugins/AZBeat/Android/Builds/
+Plugins/AZBeat/Android/JuceLibraryCode/

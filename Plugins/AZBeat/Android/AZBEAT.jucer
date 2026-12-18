@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<JUCERPROJECT name="AZ BEAT" projectType="audioplug" version="1.3.0" bundleIdentifier="com.azimxodjayevmusic.azbeat"
+              companyName="Azimxodjayev Music" companyCopyright="Azimxodjayev Music"
+              companyWebsite="https://t.me/alifrecords" id="AzBt01" useAppConfig="0"
+              addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" cppLanguageStandard="20"
+              defines="AZ_BEAT_PLUGIN=1" pluginFormats="buildStandalone"
+              pluginCharacteristicsValue="pluginIsSynth,pluginWantsMidiIn,pluginEditorRequiresKeys"
+              pluginName="AZ BEAT" pluginDesc="AZ BEAT - drum machine / beat sequencer"
+              pluginManufacturer="Azimxodjayev Music" pluginManufacturerCode="Azmu"
+              pluginCode="AzBt">
+  <MAINGROUP id="AzBtMG" name="AZ BEAT">
+    <GROUP id="{6A1D3B70-1F42-4C1E-9E10-AZBEAT000001}" name="Source">
+      <FILE id="AzBtPP" name="PluginProcessor.cpp" compile="1" resource="0"
+            file="../Source/PluginProcessor.cpp"/>
+      <FILE id="AzBtSh" name="PluginShim.h" compile="0" resource="0" file="../Source/PluginShim.h"/>
+      <FILE id="AzBtAc" name="AzAccount.h" compile="0" resource="0" file="../Source/AzAccount.h"/>
+      <FILE id="AzBtSv" name="AzService.h" compile="0" resource="0" file="../Source/AzService.h"/>
+      <FILE id="AzBtGt" name="AzGate.h" compile="0" resource="0" file="../Source/AzGate.h"/>
+      <FILE id="AzBtBt" name="Beat.h" compile="0" resource="0" file="../../../Source/Beat.h"/>
+      <FILE id="AzBtKd" name="AzKeyData.h" compile="0" resource="0" file="shim/AzKeyData.h"/>
+    </GROUP>
+    <GROUP id="{6A1D3B70-1F42-4C1E-9E10-AZBEAT000002}" name="Resources">
+      <FILE id="AzFnt1" name="InterRegular.otf" compile="0" resource="1"
+            file="../../../Resources/InterRegular.otf"/>
+      <FILE id="AzFnt2" name="InterMedium.otf" compile="0" resource="1" file="../../../Resources/InterMedium.otf"/>
+      <FILE id="AzFnt3" name="InterSemiBold.otf" compile="0" resource="1"
+            file="../../../Resources/InterSemiBold.otf"/>
+      <FILE id="AzFnt4" name="InterBold.otf" compile="0" resource="1" file="../../../Resources/InterBold.otf"/>
+      <FILE id="AzKey1" name="license_public_key.txt" compile="0" resource="1"
+            file="../Resources/license_public_key.txt"/>
+      <FILE id="AzIcon" name="icon.png" compile="0" resource="0" file="../../../Resources/icon.png"/>
+    </GROUP>
+  </MAINGROUP>
+  <JUCEOPTIONS JUCE_WEB_BROWSER="0" JUCE_USE_CURL="0" JUCE_USE_MP3AUDIOFORMAT="1"
+               JUCE_USE_FLAC="1" JUCE_USE_OGGVORBIS="1" JUCE_PLUGINHOST_VST3="0"
+               JUCE_PLUGINHOST_AU="0" JUCE_PLUGINHOST_LADSPA="0" JUCE_PLUGINHOST_LV2="0"
+               JUCE_VST3_CAN_REPLACE_VST2="0" JUCE_USE_ANDROID_OBOE="1"/>
+  <EXPORTFORMATS>
+    <ANDROIDSTUDIO targetFolder="Builds/Android" androidMinimumSDK="26" androidVersionCode="10300"
+                   androidScreenOrientation="landscape" androidInternetNeeded="1"
+                   androidReadMediaAudioPermission="1" androidTheme="@android:style/Theme.NoTitleBar.Fullscreen"
+                   smallIcon="AzIcon" bigIcon="AzIcon" headerPath="../../../Source&#10;../../../../../Source&#10;../../shim"
+                   androidKeyStore="${user.home}/.android/azbeat.jks" androidKeyStorePass="${System.getenv('AZBEAT_KS_PASS') ?: 'android'}"
+                   androidKeyAlias="azbeat" androidKeyAliasPass="${System.getenv('AZBEAT_KS_PASS') ?: 'android'}"
+                   androidReadMediaImagesPermission="1" androidReadMediaVideoPermission="1">
+      <CONFIGURATIONS>
+        <CONFIGURATION isDebug="1" name="Debug" headerPath="../../../Source&#10;../../../../../Source&#10;../../shim" androidArchitectures="arm64-v8a"/>
+        <CONFIGURATION isDebug="0" name="Release" headerPath="../../../Source&#10;../../../../../Source&#10;../../shim" androidArchitectures="arm64-v8a armeabi-v7a"
+                       optimisation="3" linkTimeOptimisation="0"/>
+      </CONFIGURATIONS>
+      <MODULEPATHS>
+        <MODULEPATH id="juce_audio_basics" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_audio_devices" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_audio_formats" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_audio_plugin_client" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_audio_processors" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_audio_utils" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_core" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_cryptography" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_data_structures" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_dsp" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_events" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_graphics" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_gui_basics" path="../JUCE/modules"/>
+        <MODULEPATH id="juce_gui_extra" path="../JUCE/modules"/>
+      </MODULEPATHS>
+    </ANDROIDSTUDIO>
+  </EXPORTFORMATS>
+  <MODULES>
+    <MODULE id="juce_audio_basics" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_audio_devices" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_audio_formats" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_audio_plugin_client" showAllCode="1" useLocalCopy="0"
+            useGlobalPath="0"/>
+    <MODULE id="juce_audio_processors" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_audio_utils" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_core" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_cryptography" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_data_structures" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_dsp" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_events" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_graphics" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_gui_basics" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_gui_extra" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+  </MODULES>
+</JUCERPROJECT>
