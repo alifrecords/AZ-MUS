@@ -5,6 +5,7 @@
 //  · DAW to'xtab turganda plagin ichidagi ▶ bilan patternni o'zi chaladi
 //  · Holat (kit, patternlar, 12 slot) DAW loyihasi bilan birga saqlanadi
 //  · DEMO / PRO oylik obuna (AzService): to'lov sahifasi, avtomatik faollashtirish, statistika, fikr
+//  · AZ DJ bo'limi: 2 deka, jog, hot cue / slicer / roll / pad fx / sampler, mikser, BEAT FX (AzDJ.h)
 // =============================================================================
 #define AZ_BEAT_PLUGIN 1
 #include "PluginShim.h"
@@ -16,6 +17,7 @@
 #endif
 #include "Beat.h"
 #include "AzAccount.h"
+#include "AzDJUI.h"
 
 namespace azplug
 {
@@ -60,6 +62,7 @@ public:
         sampleRate = sr > 0 ? sr : 48000.0;
         plugin->initialise ({ sampleRate, juce::jmax (block, maxChunk) });
         tmp.setSize (2, maxChunk, false, false, true);
+        dj.prepare (sampleRate, maxChunk);
         internalPpq = 0; wasHostPlaying = false;
     }
     void releaseResources() override { plugin->deinitialise(); }
@@ -105,17 +108,37 @@ public:
                     midi.messages.push_back (m);
                 }
             }
+            // AZ DJ: sampler padlari va sequencer AZ BEAT kit padlarini chaladi (C1 = pad 1)
+            dj.collectMidi (n, [this] (int pad, int vel, int off)
+            {
+                if (pad < 0 || pad >= beat::numPads || midi.messages.size() >= midi.messages.capacity()) return;
+                auto m = juce::MidiMessage::noteOn (1, beat::firstNote + pad, (juce::uint8) juce::jlimit (1, 127, vel));
+                m.setTimeStamp (off / sampleRate);
+                midi.messages.push_back (m);
+            });
             const double t0 = blockPpq * 60.0 / bpm, t1 = t0 + n / sampleRate;
             te::PluginRenderContext rc;
             rc.destBuffer = &tmp; rc.bufferStartSample = 0; rc.bufferNumSamples = n;
             rc.bufferForMidiMessages = &midi; rc.midiBufferOffset = 0;
             rc.editTime = { { t0 }, { t1 } }; rc.isPlaying = playing;
             plugin->applyToBuffer (rc);
+            if (! dj.neutral()) dj.process (tmp, n, bpm, blockPpq, playing);   // AZ DJ mikseri (BEAT — uning bir kanali)
             if (buffer.getNumChannels() >= 2) { buffer.copyFrom (0, pos0, tmp, 0, 0, n); buffer.copyFrom (1, pos0, tmp, 1, 0, n); }
             else if (buffer.getNumChannels() == 1) { buffer.copyFromWithRamp (0, pos0, tmp.getReadPointer (0), n, 0.5f, 0.5f); buffer.addFrom (0, pos0, tmp, 1, 0, n, 0.5f); }
             blockPpq += n / sampleRate * bpm / 60.0;
         }
         if (internal) internalPpq = blockPpq;
+        // BEAT SYNC: AZ BEAT tempi va zarbi master dekaga ergashadi (DAW chalayotganda — DAW ustun)
+        if (! hostPlaying)
+        {
+            if (const double tb = dj.beatTempoRequest.load(); tb > 30) edit.tempoSequence.tempo.bpm = tb;
+            if (const double ph = dj.beatPhaseRequest.load(); ph >= 0 && internal)
+            {
+                double diff = ph - (internalPpq - std::floor (internalPpq));
+                diff -= std::round (diff);
+                if (std::abs (diff) > 0.01) internalPpq += diff * 0.5;
+            }
+        }
         midiIn.clear();
     }
 
@@ -127,6 +150,11 @@ public:
         auto st = plugin->state.createCopy();
         plugin->writeHostStates (st);   // trekdagi VST instrumentlar holati
         st.setProperty ("uiScale", uiScale, nullptr);
+        if (dj.everUsed.load() || djCrate.isValid())
+        {
+            st.appendChild (dj.saveState(), nullptr);
+            if (djCrate.isValid()) st.appendChild (djCrate.createCopy(), nullptr);
+        }
         if (auto x = st.createXml()) copyXmlToBinary (*x, dest);
     }
     void setStateInformation (const void* data, int size) override
@@ -137,9 +165,18 @@ public:
             if (! v.isValid()) return;
             uiScale = juce::jlimit (0.5, 1.5, (double) v.getProperty ("uiScale", uiScale));
             v.removeProperty ("uiScale", nullptr);
-            juce::MessageManager::callAsync ([safe = juce::WeakReference<AzBeatProcessor> (this), v]
+            auto djState = v.getChildWithName ("AZDJ"); auto crate = v.getChildWithName ("CRATE");
+            if (djState.isValid()) v.removeChild (djState, nullptr);
+            if (crate.isValid()) v.removeChild (crate, nullptr);
+            juce::MessageManager::callAsync ([safe = juce::WeakReference<AzBeatProcessor> (this), v, djState, crate]
             {
-                if (auto* p = safe.get()) { p->plugin->restorePluginStateFromValueTree (v); p->edit.getUndoManager().clearUndoHistory(); p->stateVersion++; }
+                if (auto* p = safe.get())
+                {
+                    p->plugin->restorePluginStateFromValueTree (v); p->edit.getUndoManager().clearUndoHistory();
+                    if (djState.isValid()) p->dj.restoreState (djState);
+                    if (crate.isValid()) p->djCrate = crate;
+                    p->stateVersion++;
+                }
             });
         }
     }
@@ -147,6 +184,8 @@ public:
     juce::SharedResourcePointer<AzService> service;   // obuna, statistika (birinchi bo'lib yaratiladi)
     te::Edit edit;
     std::unique_ptr<AzBeatPlugin> plugin;
+    azdj::Engine dj;                 // AZ DJ dvigateli
+    juce::ValueTree djCrate;         // DJ treklar ro'yxati
     double uiScale = 0.8;
     std::atomic<bool> hostIsPlaying { false };
     std::atomic<int> stateVersion { 0 };
@@ -225,16 +264,17 @@ public:
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&zPct), [this] (int r) { if (r > 0) setScale (r / 100.0); });
            #endif
         };
-        for (auto* b : { &tabBeat, &tabSynth })
+        for (auto* b : { &tabBeat, &tabSynth, &tabDJ })
         {
             addAndMakeVisible (b); b->getProperties().set ("radius", 5.0f); b->setWantsKeyboardFocus (false);
             b->setRadioGroupId (77); b->setClickingTogglesState (true);
             b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff2a33a)); b->setColour (juce::TextButton::textColourOnId, juce::Colour (0xff141414));
         }
-        tabBeat.setButtonText ("BEAT"); tabSynth.setButtonText ("SYNTH");
+        tabBeat.setButtonText ("BEAT"); tabSynth.setButtonText ("SYNTH"); tabDJ.setButtonText ("DJ");
         tabBeat.setToggleState (true, juce::dontSendNotification);
-        tabBeat.onClick = [this] { showSynth (false); };
-        tabSynth.onClick = [this] { showSynth (true); };
+        tabBeat.onClick = [this] { showTab (0); };
+        tabSynth.onClick = [this] { showTab (1); };
+        tabDJ.onClick = [this] { showTab (2); };
         addAndMakeVisible (licB); licB.getProperties().set ("radius", 5.0f); licB.setWantsKeyboardFocus (false);
         licB.onClick = [this] { azgate::track ("account_open"); showAccount ({}); };
         updateLicButton();
@@ -265,6 +305,7 @@ public:
         proc.service->removeListener (this);
         proc.service->editorClosed();
         account.reset();
+        djView.reset();
         synthView.reset();
         content.reset();
         if (--openEditors() == 0) juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
@@ -304,7 +345,8 @@ public:
         bar.removeFromLeft (172);
        #endif
         tabBeat.setBounds (bar.removeFromLeft (58)); bar.removeFromLeft (4);
-        tabSynth.setBounds (bar.removeFromLeft (64)); bar.removeFromLeft (10);
+        tabSynth.setBounds (bar.removeFromLeft (64)); bar.removeFromLeft (4);
+        tabDJ.setBounds (bar.removeFromLeft (44)); bar.removeFromLeft (10);
         zIn.setBounds (bar.removeFromRight (24)); bar.removeFromRight (2);
         zPct.setBounds (bar.removeFromRight (48)); bar.removeFromRight (2);
         zOut.setBounds (bar.removeFromRight (24)); bar.removeFromRight (10);
@@ -332,6 +374,11 @@ public:
             synthView->setTransform (juce::AffineTransform::scale ((float) scale).translated (0.0f, (float) barH));
             synthView->setBounds (0, 0, contentW, contentH);
         }
+        if (djView)
+        {
+            djView->setTransform (juce::AffineTransform::scale ((float) scale).translated (0.0f, (float) barH));
+            djView->setBounds (0, 0, contentW, juce::jmax (contentH, azdj::DJView::deckH + 120));
+        }
        #endif
         if (account) account->setBounds (getLocalBounds());
     }
@@ -346,13 +393,16 @@ private:
         const int sb = view.getScrollBarThickness();
         const double fit = juce::jlimit (0.25, 1.5, (double) (area.getWidth() - sb) / juce::jmax (1, contentW));
         if (autoFit) scale = fit;
-        const int w = (int) std::round (contentW * scale), h = (int) std::round (contentH * scale);
+        const bool djOn = djView != nullptr && djView->isVisible();
+        const int viewH = djOn ? azdj::DJView::designH : contentH;   // DJ: o'z balandligi (pult + treklar ro'yxati)
+        const int w = (int) std::round (contentW * scale), h = (int) std::round (viewH * scale);
         if (stageComp.getWidth() != w || stageComp.getHeight() != h) stageComp.setSize (w, h);
-        for (juce::Component* c : { (juce::Component*) content.get(), (juce::Component*) synthView.get() })
+        for (juce::Component* c : { (juce::Component*) content.get(), (juce::Component*) synthView.get(), (juce::Component*) djView.get() })
             if (c != nullptr)
             {
+                const int ch = c == djView.get() ? azdj::DJView::designH : contentH;
                 c->setTransform (juce::AffineTransform::scale ((float) scale));
-                if (c->getWidth() != contentW || c->getHeight() != contentH) c->setBounds (0, 0, contentW, contentH);
+                if (c->getWidth() != contentW || c->getHeight() != ch) c->setBounds (0, 0, contentW, ch);
             }
     }
     void contentResized (juce::Component* c)
@@ -385,19 +435,34 @@ private:
         if (header != nullptr) addAndMakeVisible (header);
         resized();
     }
-    void showSynth (bool on)
+    void showSynth (bool on) { showTab (on ? 1 : 0); }
+    int currentTab() const { return tabDJ.getToggleState() ? 2 : tabSynth.getToggleState() ? 1 : 0; }
+    void showTab (int t)   // 0 = BEAT, 1 = SYNTH, 2 = DJ
     {
-        if (on && synthView == nullptr && proc.plugin != nullptr)
+        if (t == 1 && synthView == nullptr && proc.plugin != nullptr)
         {
             synthView = std::make_unique<az::SynthEditor> (*proc.plugin);
             stage().addChildComponent (*synthView);
             azgate::track ("synth_open");
         }
-        if (synthView) synthView->setVisible (on);
-        if (content) content->setVisible (! on);
-        if (header) header->setVisible (! on);
-        midiChip.setVisible (! on && ! AZ_MOBILE);
-        if (on && synthView) synthView->refreshAll();
+        if (t == 2 && djView == nullptr)
+        {
+            djView = std::make_unique<azdj::DJView> (proc.dj);
+            djView->toggleBeatPlay = [this] { auto& tp = proc.edit.transport; tp.internalPlay = ! tp.internalPlay.load(); };
+            djView->beatIsPlaying = [this] { return proc.edit.transport.internalPlay.load() || proc.hostIsPlaying.load(); };
+            djView->getCrate = [this] { return proc.djCrate; };
+            djView->setCrate = [this] (juce::ValueTree v) { proc.djCrate = v; };
+            djView->refreshAll();
+            stage().addChildComponent (*djView);
+            azgate::track ("dj_open");
+        }
+        (t == 0 ? tabBeat : t == 1 ? tabSynth : tabDJ).setToggleState (true, juce::dontSendNotification);
+        if (synthView) synthView->setVisible (t == 1);
+        if (djView) djView->setVisible (t == 2);
+        if (content) content->setVisible (t == 0);
+        if (header) header->setVisible (t == 0);
+        midiChip.setVisible (t == 0 && ! AZ_MOBILE);
+        if (t == 1 && synthView) synthView->refreshAll();
         resized();
         if (account) account->toFront (false);
     }
@@ -454,7 +519,7 @@ private:
    #endif
     void timerCallback() override
     {
-        if (const int v = proc.stateVersion.load(); v != lastVersion) { lastVersion = v; buildContent(); showSynth (tabSynth.getToggleState()); }   // DAW loyihasi yuklandi
+        if (const int v = proc.stateVersion.load(); v != lastVersion) { lastVersion = v; buildContent(); if (djView) djView->refreshAll(); showTab (currentTab()); }   // DAW loyihasi yuklandi
         repaint (statusR);
         if (toastL.isVisible() && juce::Time::getMillisecondCounter() > toastUntil) toastL.setVisible (false);
     }
@@ -480,8 +545,9 @@ private:
     std::unique_ptr<BeatEditor> content;
     juce::Component* header = nullptr;
     MidiDragChip midiChip;
-    juce::TextButton zOut, zIn, zPct, licB, tabBeat, tabSynth;
+    juce::TextButton zOut, zIn, zPct, licB, tabBeat, tabSynth, tabDJ;
     std::unique_ptr<az::SynthEditor> synthView;
+    std::unique_ptr<azdj::DJView> djView;
     std::unique_ptr<AzAccountOverlay> account;
     juce::Label toastL; juce::uint32 toastUntil = 0;
     juce::Rectangle<int> statusR;

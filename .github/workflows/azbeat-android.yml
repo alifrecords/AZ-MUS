@@ -17,7 +17,7 @@ on:
 
 env:
   JUCE_TAG: 8.0.10
-  APP_VERSION: 1.3.0
+  APP_VERSION: 1.4.0
   NDK_VERSION: 28.1.13356709
   KEY_URL: https://api.github.com/repos/alifrecords/AZ-Beats/contents/config/license_public_key.txt
 
@@ -118,6 +118,7 @@ jobs:
             AZ BEAT — beat mashinasi, Android telefon va planshet uchun (Azimxodjayev Music)
             O'rnatish: AZ-BEAT-Android.apk ni telefonda oching → "Noma'lum manbalardan o'rnatish"ga ruxsat bering → O'rnatish.
             Ekran: gorizontal (landscape). AZ BEAT oynasi ekran eniga moslanadi, o'ngdagi polosa bilan pastga suriladi; tepada "Fit" — masshtab.
+            AZ DJ ("DJ" tabi): 2 deka, jog, hot cue / slicer / roll / pad fx / sampler, mikser, BEAT FX, XY pad, treklar ro'yxati.
             USB / Bluetooth MIDI klaviatura ulasangiz, padlar klaviaturadan chalinadi.
             DEMO / PRO obuna kompyuterdagi AZ BEAT bilan bir xil ishlaydi.
           files: AZ-BEAT-Android.apk

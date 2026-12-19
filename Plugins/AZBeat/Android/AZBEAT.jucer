@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<JUCERPROJECT name="AZ BEAT" projectType="audioplug" version="1.3.0" bundleIdentifier="com.azimxodjayevmusic.azbeat"
+<JUCERPROJECT name="AZ BEAT" projectType="audioplug" version="1.4.0" bundleIdentifier="com.azimxodjayevmusic.azbeat"
               companyName="Azimxodjayev Music" companyCopyright="Azimxodjayev Music"
               companyWebsite="https://t.me/alifrecords" id="AzBt01" useAppConfig="0"
               addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" cppLanguageStandard="20"
@@ -17,6 +17,8 @@
       <FILE id="AzBtAc" name="AzAccount.h" compile="0" resource="0" file="../Source/AzAccount.h"/>
       <FILE id="AzBtSv" name="AzService.h" compile="0" resource="0" file="../Source/AzService.h"/>
       <FILE id="AzBtGt" name="AzGate.h" compile="0" resource="0" file="../Source/AzGate.h"/>
+      <FILE id="AzDjEn" name="AzDJ.h" compile="0" resource="0" file="../Source/AzDJ.h"/>
+      <FILE id="AzDjUi" name="AzDJUI.h" compile="0" resource="0" file="../Source/AzDJUI.h"/>
       <FILE id="AzBtBt" name="Beat.h" compile="0" resource="0" file="../../../Source/Beat.h"/>
       <FILE id="AzBtKd" name="AzKeyData.h" compile="0" resource="0" file="shim/AzKeyData.h"/>
     </GROUP>
@@ -37,7 +39,7 @@
                JUCE_PLUGINHOST_AU="0" JUCE_PLUGINHOST_LADSPA="0" JUCE_PLUGINHOST_LV2="0"
                JUCE_VST3_CAN_REPLACE_VST2="0" JUCE_USE_ANDROID_OBOE="1"/>
   <EXPORTFORMATS>
-    <ANDROIDSTUDIO targetFolder="Builds/Android" androidMinimumSDK="26" androidVersionCode="10300"
+    <ANDROIDSTUDIO targetFolder="Builds/Android" androidMinimumSDK="26" androidVersionCode="10400"
                    androidScreenOrientation="landscape" androidInternetNeeded="1"
                    androidReadMediaAudioPermission="1" androidTheme="@android:style/Theme.NoTitleBar.Fullscreen"
                    smallIcon="AzIcon" bigIcon="AzIcon" headerPath="../../../Source&#10;../../../../../Source&#10;../../shim"
