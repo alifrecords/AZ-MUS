@@ -88,15 +88,28 @@ jobs:
               -storepass android -keypass android -dname "CN=Azimxodjayev Music, O=Azimxodjayev Music, C=UZ"
           fi
 
+      - name: Gradle kesh
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-azbeat-${{ github.run_id }}
+          restore-keys: gradle-azbeat-
+
       - name: APK yig'ish (Release)
         working-directory: Plugins/AZBeat/Android/Builds/Android
         run: |
           chmod +x gradlew
           set -o pipefail
-          ./gradlew --no-daemon assembleRelease_Release 2>&1 | tee build.log || {
-            grep -E "error:|FAILED|What went wrong" -A3 build.log | head -60 | while read -r line; do echo "::error::$line"; done
-            exit 1
-          }
+          # Maven Central ba'zan 429 (Too Many Requests) qaytaradi — 3 marta urinib ko'riladi
+          for i in 1 2 3; do
+            if ./gradlew --no-daemon assembleRelease_Release 2>&1 | tee build.log; then exit 0; fi
+            grep -q "status code 429\|Could not resolve" build.log || break
+            echo "Tarmoq xatosi — $((i * 60)) s kutib qayta urinish"; sleep $((i * 60))
+          done
+          grep -E "error:|FAILED|What went wrong" -A3 build.log | head -60 | while read -r line; do echo "::error::$line"; done
+          exit 1
 
       - name: APK
         run: |
