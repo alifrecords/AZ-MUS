@@ -1,7 +1,7 @@
 // =============================================================================
 //  AZ SYNTH oynasi — AZ BEAT ichida (Beat.h oxirida qo'shiladi, az nomlar fazosida)
-//  Yuqori panel (tahlil, variant, generatsiya, MIDI) · janrlar · treklar (Synth / Audio sample / VST) ·
-//  qo'shiq tuzilmasi · akkordlar · notalar (zoom, grid, kick qatori) · ovozni sozlash
+//  Yuqori panel (tahlil, variant, generatsiya, MIDI) \xb7 janrlar \xb7 treklar (Synth / Audio sample / VST) \xb7
+//  qo'shiq tuzilmasi \xb7 akkordlar \xb7 notalar (zoom, grid, kick qatori) \xb7 ovozni sozlash
 // =============================================================================
 #pragma once
 
@@ -71,6 +71,7 @@ public:
                 azgate::track ("synth_genre");
                 if (g < 0) { tree().setProperty ("genre", -1, plugin.um()); plugin.synthGenerate (false); }
                 else plugin.synthApplyGenre (g);
+                if (onBeatChanged) onBeatChanged();
                 refreshAll();
             };
         }
@@ -160,7 +161,7 @@ public:
         static const char* snapNames[] = { "1/4", "1/8", "1/16", "1/32", "1/8 T", "1/16 T", "Erkin" };
         for (int i = 0; i < 7; ++i) snapBox.addItem (snapNames[i], i + 1);
         snapBox.setTooltip (juce::String::fromUTF8 ("Grid: notalar shu kataklarga yopishadi (T \xe2\x80\x94 triol)"));
-        snapBox.onChange = [this] { tree().setProperty ("snap", snapBox.getSelectedId() - 1, nullptr); azgate::track ("synth_snap"); repaint (rollR); };
+        snapBox.onChange = [this] { tree().setProperty ("snap", snapBox.getSelectedId() - 1, nullptr); azgate::track ("synth_snap"); if ((bool) tree()["autoQ"]) quantizeTrack (sel); repaint (rollR); };
         btn (hOutB, juce::String::fromUTF8 ("\xe2\x88\x92"), 5); btn (hInB, "+", 5); btn (vOutB, juce::String::fromUTF8 ("\xe2\x88\x92"), 5); btn (vInB, "+", 5);
         hOutB.setTooltip (juce::String::fromUTF8 ("Gorizontal uzoqlashtirish (Ctrl + g'ildirak)")); hInB.setTooltip (juce::String::fromUTF8 ("Gorizontal yaqinlashtirish (Ctrl + g'ildirak)"));
         vOutB.setTooltip (juce::String::fromUTF8 ("Kataklarni pastroq qilish (Alt + g'ildirak)")); vInB.setTooltip (juce::String::fromUTF8 ("Kataklarni balandroq qilish (Alt + g'ildirak)"));
@@ -169,6 +170,34 @@ public:
         btn (bigB, juce::String::fromUTF8 ("\xe2\xa4\xa2 Katta"), 5); bigB.setClickingTogglesState (true); bigB.setColour (juce::TextButton::buttonOnColourId, teal);
         bigB.setTooltip (juce::String::fromUTF8 ("Notalar maydonini kattalashtirish (akkordlar paneli yig'iladi)"));
         bigB.onClick = [this] { tree().setProperty ("bigRoll", bigB.getToggleState(), nullptr); azgate::track ("synth_big_roll"); resized(); fitView(); repaint(); };
+        // ARP banki va quantize
+        addAndMakeVisible (arpBox);
+        for (int i = 0; i < synth::numArpStyles; ++i) arpBox.addItem (juce::String::fromUTF8 (synth::arpStyles[i]), i + 1);
+        arpBox.setTooltip (juce::String::fromUTF8 ("ARP banki: tanlangan trek notalari shu arpedjio usulida akkordlardan qayta yoziladi"));
+        arpBox.onChange = [this]
+        {
+            const int a = arpBox.getSelectedId() - 1; if (a < 0) return;
+            plugin.synthLayer (sel).setProperty ("arp", a, nullptr);
+            azgate::track ("synth_arp");
+            plugin.synthGenerateTrack (sel);
+            if ((bool) tree()["autoQ"]) quantizeTrack (sel);
+            repaint();
+        };
+        btn (qB, "Q", 5); qB.setTooltip (juce::String::fromUTF8 ("Quantize: tanlangan trek notalarini GRID kataklariga tekislash"));
+        qB.onClick = [this] { quantizeTrack (sel); azgate::track ("synth_quantize"); };
+        btn (autoQB, juce::String::fromUTF8 ("Avto-Q"), 5); autoQB.setClickingTogglesState (true); autoQB.setColour (juce::TextButton::buttonOnColourId, teal);
+        autoQB.setTooltip (juce::String::fromUTF8 ("Yoqilsa: chizilgan, ko'chirilgan va yaratilgan notalar o'zi GRID'ga tekislanadi"));
+        autoQB.onClick = [this] { tree().setProperty ("autoQ", autoQB.getToggleState(), nullptr); if (autoQB.getToggleState()) quantizeTrack (sel); azgate::track ("synth_autoq"); };
+        // janr tanlanganda beat ham moslashadi
+        btn (beatFollowB, juce::String::fromUTF8 ("\xe2\x99\xab Beat ham"), 11); beatFollowB.setClickingTogglesState (true); beatFollowB.setColour (juce::TextButton::buttonOnColourId, teal);
+        beatFollowB.setTooltip (juce::String::fromUTF8 ("Yoqilsa: janr tanlanganda AZ BEAT ritmi ham shu uslubga o'tadi (kick, snare, hat). O'chiq: beat o'zgarmaydi."));
+        beatFollowB.onClick = [this] { tree().setProperty ("beatFollow", beatFollowB.getToggleState(), nullptr); };
+        // sample: oldingi / keyingi fayl va tinglash
+        btn (smpPrevB, juce::String::fromUTF8 ("\xe2\x97\x80"), 5); btn (smpNextB, juce::String::fromUTF8 ("\xe2\x96\xb6"), 5); btn (smpPlayB, juce::String::fromUTF8 ("\xe2\x99\xaa"), 5);
+        smpPrevB.setTooltip (juce::String::fromUTF8 ("Papkadagi oldingi sample (darhol eshitiladi)")); smpNextB.setTooltip (juce::String::fromUTF8 ("Papkadagi keyingi sample (darhol eshitiladi)"));
+        smpPlayB.setTooltip (juce::String::fromUTF8 ("Tinglash: tanlangan qism asosiy notada"));
+        smpPrevB.onClick = [this] { browseSample (-1); }; smpNextB.onClick = [this] { browseSample (+1); };
+        smpPlayB.onClick = [this] { previewSample(); };
         for (auto* sb : { &hBar, &vBar }) { addAndMakeVisible (sb); sb->addListener (this); sb->setAutoHide (false);
                                             sb->setColour (juce::ScrollBar::thumbColourId, juce::Colour (0xff3a3a44)); }
         if (! tree().hasProperty ("n0_0")) plugin.synthGenerate (false);
@@ -194,6 +223,8 @@ public:
         onB.setToggleState ((bool) t.getProperty ("enabled", true), juce::dontSendNotification);
         snapBox.setSelectedId ((int) t.getProperty ("snap", 2) + 1, juce::dontSendNotification);
         bigB.setToggleState ((bool) t.getProperty ("bigRoll", false), juce::dontSendNotification);
+        autoQB.setToggleState ((bool) t["autoQ"], juce::dontSendNotification);
+        beatFollowB.setToggleState ((bool) t.getProperty ("beatFollow", true), juce::dontSendNotification);
         for (int l = 0; l < synth::maxLayers; ++l)
         {
             const bool vis = l < count;
@@ -244,6 +275,7 @@ public:
                 b->setBounds (x, y, w, 26); x += w + 6;
             }
             bodyY = y + 40;
+            beatFollowB.setBounds (10, 106, 80, 22);
         }
         leftR = { 12, bodyY, 280, H - bodyY - 12 };
         centerR = { 304, bodyY, 632, H - bodyY - 12 };
@@ -289,7 +321,10 @@ public:
             vLabR = hdr.removeFromRight (18); hdr.removeFromRight (8);
             hInB.setBounds (hdr.removeFromRight (24)); hdr.removeFromRight (2); hOutB.setBounds (hdr.removeFromRight (24)); hdr.removeFromRight (2);
             hLabR = hdr.removeFromRight (18); hdr.removeFromRight (10);
-            snapBox.setBounds (hdr.removeFromRight (82)); snapLabR = hdr.removeFromRight (40);
+            snapBox.setBounds (hdr.removeFromRight (82)); snapLabR = hdr.removeFromRight (36); hdr.removeFromRight (8);
+            autoQB.setBounds (hdr.removeFromRight (56)); hdr.removeFromRight (2);
+            qB.setBounds (hdr.removeFromRight (26)); hdr.removeFromRight (8);
+            arpBox.setBounds (hdr.removeFromRight (juce::jmin (150, juce::jmax (90, hdr.getWidth() - 34)))); arpLabR = hdr.removeFromRight (30);
             kickR = { rollR.getX() + 60, rollR.getY() + 78, rollR.getWidth() - 60 - 26, 12 };
             rulerR = { kickR.getX(), rollR.getY() + 61, kickR.getWidth(), 13 };
             gridR = { kickR.getX(), kickR.getBottom() + 6, kickR.getWidth(), rollR.getBottom() - kickR.getBottom() - 6 - 42 };
@@ -309,12 +344,20 @@ public:
             r.removeFromTop (10);
             auto main = r.removeFromTop (30);
             presetBox.setVisible (src == synth::srcSynth); sampleB.setVisible (src == synth::srcSample); vstB.setVisible (src == synth::srcVst);
-            presetBox.setBounds (main); sampleB.setBounds (main); vstB.setBounds (main);
+            presetBox.setBounds (main); vstB.setBounds (main);
+            {
+                auto m2 = main;
+                smpPlayB.setBounds (m2.removeFromRight (30)); m2.removeFromRight (4);
+                smpNextB.setBounds (m2.removeFromRight (26)); m2.removeFromRight (2);
+                smpPrevB.setBounds (m2.removeFromLeft (26)); m2.removeFromLeft (2);
+                sampleB.setBounds (m2);
+            }
+            for (auto* b : { &smpPrevB, &smpNextB, &smpPlayB }) b->setVisible (src == synth::srcSample);
             rootBox.setVisible (src == synth::srcSample); oneShotT.setVisible (src == synth::srcSample); vstWinB.setVisible (src == synth::srcVst);
             waveR = {};
             if (src == synth::srcSample)
             {
-                r.removeFromTop (8); waveR = r.removeFromTop (44); r.removeFromTop (6);
+                r.removeFromTop (8); waveR = r.removeFromTop (66); r.removeFromTop (6);
                 auto row = r.removeFromTop (26);
                 rootLabR = row.removeFromLeft (40); rootBox.setBounds (row.removeFromLeft (74)); row.removeFromLeft (10);
                 oneShotT.setBounds (row);
@@ -463,11 +506,13 @@ public:
         if (chordR.getHeight() > 0)
             for (int i = 0; i < 4; ++i)
                 if (chordRect (i).contains (p)) { chordMenu (i); return; }
+        if (! waveR.isEmpty() && waveR.contains (p) && plugin.synthSource (sel) == synth::srcSample) { waveDown (e); return; }
         if (keysR.contains (p)) { plugin.auditionSynth (sel, pitchAt ((float) p.y), 100); return; }
         if (gridR.contains (p)) rollDown (e);
     }
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (waveDrag >= 0) { waveMove (e.position.x); return; }
         if (dragIdx < 0 || dragIdx >= (int) dragNotes.size()) return;
         auto& n = dragNotes[(size_t) dragIdx];
         const double beats = loopBeats(), s = snapBeats();
@@ -489,7 +534,16 @@ public:
     }
     void mouseUp (const juce::MouseEvent&) override
     {
-        if (dragIdx >= 0) { if (dragMoved || dragCreated) { plugin.setSynthNotes (curPart(), sel, dragNotes); azgate::track ("synth_note_edit"); } dragIdx = -1; repaint (rollR); }
+        if (waveDrag >= 0) { waveDrag = -1; azgate::track ("synth_sample_region"); juce::Timer::callAfterDelay (90, [sp = juce::Component::SafePointer<SynthEditor> (this)] { if (sp) sp->previewSample(); }); return; }
+        if (dragIdx >= 0)
+        {
+            if (dragMoved || dragCreated)
+            {
+                if ((bool) tree()["autoQ"]) quantizeList (dragNotes);
+                plugin.setSynthNotes (curPart(), sel, dragNotes); azgate::track ("synth_note_edit");
+            }
+            dragIdx = -1; repaint (rollR);
+        }
     }
     void mouseMove (const juce::MouseEvent& e) override
     {
@@ -504,7 +558,7 @@ public:
     }
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
     {
-        if (! rollR.contains (e.getPosition())) return;
+        if (! rollR.contains (e.getPosition())) { juce::Component::mouseWheelMove (e, w); return; }   // oyna aylantiriladi
         const float dy = w.deltaY != 0 ? w.deltaY : w.deltaX;
         if (e.mods.isCommandDown() || e.mods.isCtrlDown()) zoomH (dy > 0 ? 1.25 : 0.8, e.position.x);
         else if (e.mods.isAltDown()) zoomV (dy > 0 ? 1.15 : 0.87);
@@ -541,7 +595,13 @@ private:
     int dragIdx = -1, dragMode = 0, dragPitch = 0; double dragBeat = 0; bool dragMoved = false, dragCreated = false; synth::Note dragOrig;
     bool dropHover = false;
     synth::NoteList dragNotes;
-    juce::Rectangle<int> rulerR, infoR, variantR, leftR, centerR, rightR, structR, chordR, rollR, gridR, kickR, keysR, waveR, vstInfoR, rootLabR, snapLabR, hLabR, vLabR;
+    juce::Rectangle<int> arpLabR, rulerR, infoR, variantR, leftR, centerR, rightR, structR, chordR, rollR, gridR, kickR, keysR, waveR, vstInfoR, rootLabR, snapLabR, hLabR, vLabR;
+    juce::TextButton qB, autoQB, beatFollowB, smpPrevB, smpNextB, smpPlayB;
+    juce::ComboBox arpBox;
+    int waveDrag = -1;   // 0 start, 1 end, 2 fade in, 3 fade out
+public:
+    std::function<void()> onBeatChanged;   // janr beat'ni o'zgartirganda (AZ BEAT oynasini yangilash)
+private:
     juce::TextButton genB, prevB, nextB, songB, onB, autoKeyB, addTrackB, srcB[3], sampleB, vstB, vstWinB, hInB, hOutB, vInB, vOutB, bigB;
     juce::OwnedArray<juce::TextButton> genreB, muteB, soloB, menuB, altB;
     juce::ComboBox keyBox, modeBox, moodBox, presetBox, rootBox, snapBox;
@@ -550,7 +610,94 @@ private:
     juce::ScrollBar hBar { false }, vBar { true };
     SynthMidiChip midiChip;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::String waveFile; std::vector<float> wavePk;
+    juce::String waveFile; std::vector<float> wavePk; double waveLen = 0, waveRate = 48000;
+    // ---- sample to'lqini: S/E markerlari va fade dastaklari
+    float waveX (int what)
+    {
+        auto c = plugin.synthLayer (sel);
+        const float x0 = (float) waveR.getX() + 4, w = (float) waveR.getWidth() - 8;
+        const double a = (double) c.getProperty ("smpStart", 0.0), b = (double) c.getProperty ("smpEnd", 1.0);
+        const double dur = waveLen / juce::jmax (1.0, waveRate);
+        auto fr = [&] (double ms) { return dur > 0 ? ms / 1000.0 / dur : 0.0; };
+        switch (what)
+        {
+            case 0: return x0 + (float) a * w;
+            case 1: return x0 + (float) b * w;
+            case 2: return x0 + (float) juce::jmin (b, a + fr ((double) c.getProperty ("fadeIn", 2.0))) * w;
+            default: return x0 + (float) juce::jmax (a, b - fr ((double) c.getProperty ("fadeOut", 10.0))) * w;
+        }
+    }
+    void waveDown (const juce::MouseEvent& e)
+    {
+        const float x = e.position.x, y = e.position.y;
+        if (y < waveR.getY() + 16)
+        {
+            const float d2 = std::abs (x - waveX (2)), d3 = std::abs (x - waveX (3));
+            if (juce::jmin (d2, d3) < 12) { waveDrag = d2 <= d3 ? 2 : 3; return; }
+        }
+        const float d0 = std::abs (x - waveX (0)), d1 = std::abs (x - waveX (1));
+        waveDrag = d0 <= d1 ? 0 : 1;
+        waveMove (x);
+    }
+    void waveMove (float x)
+    {
+        auto c = plugin.synthLayer (sel);
+        const float x0 = (float) waveR.getX() + 4, w = (float) waveR.getWidth() - 8;
+        const double f = juce::jlimit (0.0, 1.0, (double) ((x - x0) / w));
+        const double a = (double) c.getProperty ("smpStart", 0.0), b = (double) c.getProperty ("smpEnd", 1.0);
+        const double dur = juce::jmax (0.001, waveLen / juce::jmax (1.0, waveRate));
+        if (waveDrag == 0) c.setProperty ("smpStart", juce::jlimit (0.0, b - 0.01, f), nullptr);
+        else if (waveDrag == 1) c.setProperty ("smpEnd", juce::jlimit (a + 0.01, 1.0, f), nullptr);
+        else
+        {
+            const double half = (b - a) * dur * 1000.0 * 0.5;
+            const double ms = waveDrag == 2 ? (f - a) * dur * 1000.0 : (b - f) * dur * 1000.0;
+            c.setProperty (waveDrag == 2 ? "fadeIn" : "fadeOut", juce::jlimit (0.5, juce::jmax (0.5, half), ms), nullptr);
+        }
+        repaint (rightR);
+    }
+    void previewSample()
+    {
+        if (plugin.synthSource (sel) != synth::srcSample) return;
+        plugin.auditionSynth (sel, (int) plugin.synthLayer (sel).getProperty ("root", 60), 110);
+    }
+    // papkadagi oldingi / keyingi audio fayl — darhol yuklanadi va eshitiladi
+    void browseSample (int d)
+    {
+        const juce::File cur (plugin.synthLayer (sel)["smp"].toString());
+        if (! cur.existsAsFile()) { chooseSample (sel, false); return; }
+        auto files = cur.getParentDirectory().findChildFiles (juce::File::findFiles, false, "*");
+        juce::Array<juce::File> audio; for (auto& f : files) if (isAudioFile (f)) audio.add (f);
+        if (audio.size() < 2) return;
+        std::sort (audio.begin(), audio.end(), [] (const juce::File& a, const juce::File& b) { return a.getFileName().compareNatural (b.getFileName()) < 0; });
+        int i = audio.indexOf (cur); if (i < 0) i = 0;
+        const auto f = audio[(i + d + audio.size()) % audio.size()];
+        if (! plugin.setSynthSample (sel, f)) return;
+        plugin.setSynthSource (sel, synth::srcSample);
+        azgate::track ("synth_sample_browse");
+        refreshControls(); repaint();
+        juce::Timer::callAfterDelay (120, [sp = juce::Component::SafePointer<SynthEditor> (this)] { if (sp) sp->previewSample(); });
+    }
+    // ---- quantize
+    void quantizeList (synth::NoteList& v)
+    {
+        const double s = snapBeats(); if (s <= 0) return;
+        const double beats = loopBeats();
+        for (auto& n : v)
+        {
+            n.start = (float) juce::jlimit (0.0, beats - s, std::round (n.start / s) * s);
+            n.len = (float) juce::jmax (s, std::round (n.len / s) * s);
+            n.len = (float) juce::jmin ((double) n.len, beats - n.start);
+        }
+        // bir xil joyga tushib qolgan bir xil notalar bitta bo'ladi
+        std::sort (v.begin(), v.end(), [] (const synth::Note& a, const synth::Note& b) { return a.start != b.start ? a.start < b.start : a.pitch < b.pitch; });
+        v.erase (std::unique (v.begin(), v.end(), [] (const synth::Note& a, const synth::Note& b) { return a.pitch == b.pitch && std::abs (a.start - b.start) < 1e-4f; }), v.end());
+    }
+    void quantizeTrack (int l)
+    {
+        for (int part = 0; part < synth::numParts; ++part) { auto v = plugin.synthNotes (part, l); quantizeList (v); plugin.setSynthNotes (part, l, v); }
+        repaint (rollR);
+    }
 
     juce::ValueTree tree() { return plugin.synthTree(); }
     static juce::Array<int> intList (const juce::var& v)
@@ -631,6 +778,7 @@ private:
     juce::String linkText (int l, juce::ValueTree c)
     {
         if ((bool) c["mute"]) return juce::String::fromUTF8 ("O'chirilgan (M)");
+        if (const int a = plugin.synthArp (l); a > 0) return juce::String::fromUTF8 ("ARP \xc2\xb7 ") + juce::String::fromUTF8 (synth::arpStyles[a]);
         const bool lock = c.getProperty ("lock", true);
         switch (plugin.synthRole (l))
         {
@@ -872,6 +1020,9 @@ private:
         if (src == synth::srcVst)
             return juce::String::fromUTF8 ("Notalar AZ SYNTH generatoridan VST'ga boradi. VST'ning o'z presetini tanlang \xe2\x80\x94 holati DAW loyihasi bilan saqlanadi.");
         const auto info = tree().getProperty ("beatInfo", "").toString();
+        if (const int a = plugin.synthArp (sel); a > 0)
+            return juce::String::fromUTF8 ("ARP banki: ") + juce::String::fromUTF8 (synth::arpStyles[a])
+                   + juce::String::fromUTF8 (". Notalar akkordlardan shu usulda yoziladi; GRID va Q bilan tekislang, Generatsiya \xe2\x80\x94 yangi variant.");
         switch (plugin.synthRole (sel))
         {
             case -1: return juce::String::fromUTF8 ("Bo'sh trek: notalarni pastdagi maydonga o'zingiz chizasiz. Generatsiya bu trekka tegmaydi.");
@@ -899,6 +1050,7 @@ private:
             if (auto b = plugin.synthSampleBuffer (file, sr))
             {
                 const int N = b->getNumSamples(), bins = 240;
+                waveLen = N; waveRate = sr;
                 for (int i = 0; i < bins; ++i)
                 {
                     const int a = (int) ((juce::int64) i * N / bins), e = (int) ((juce::int64) (i + 1) * N / bins);
@@ -918,6 +1070,27 @@ private:
             g.fillRect (x, r.getCentreY() - h, jmax (1.0f, (r.getWidth() - 8) / (float) wavePk.size() - 0.4f), h * 2);
         }
         if (wavePk.empty()) label (g, String::fromUTF8 ("Fayl topilmadi"), r, 11, Colour (0xffe5484d), Justification::centred, 600);
+        else
+        {   // tanlangan qism (S / E) va fade in / fade out
+            const auto xs = waveX (0), xe = waveX (1), xfi = waveX (2), xfo = waveX (3);
+            g.setColour (Colours::black.withAlpha (0.6f));
+            g.fillRect (Rectangle<float> (r.getX(), r.getY(), xs - r.getX(), r.getHeight()));
+            g.fillRect (Rectangle<float> (xe, r.getY(), r.getRight() - xe, r.getHeight()));
+            Path fp; fp.startNewSubPath (xs, r.getBottom() - 2); fp.lineTo (xfi, r.getY() + 8); fp.lineTo (xfo, r.getY() + 8); fp.lineTo (xe, r.getBottom() - 2);
+            g.setColour (teal.withAlpha (0.9f)); g.strokePath (fp, PathStrokeType (1.4f));
+            for (float hx : { xfi, xfo }) { g.setColour (teal); g.fillRect (hx - 4, r.getY() + 4, 8.0f, 8.0f); }
+            for (int k = 0; k < 2; ++k)
+            {
+                const float x = k == 0 ? xs : xe;
+                g.setColour (gold); g.fillRect (x - 1, r.getY(), 2.0f, r.getHeight());
+                auto flag = Rectangle<float> (k == 0 ? x : x - 12, r.getBottom() - 13, 12, 12);
+                g.fillRect (flag); label (g, k == 0 ? "S" : "E", flag, 8.5f, Colour (0xff141414), Justification::centred, 800);
+            }
+            const double sr0 = waveRate, dur = wavePk.empty() ? 0 : waveLen / jmax (1.0, sr0);
+            const double a = (double) c.getProperty ("smpStart", 0.0), b = (double) c.getProperty ("smpEnd", 1.0);
+            label (g, String ((b - a) * dur, 2) + String::fromUTF8 (" s \xc2\xb7 fade ") + String ((int) (double) c.getProperty ("fadeIn", 2.0)) + " / " + String ((int) (double) c.getProperty ("fadeOut", 10.0)) + " ms",
+                   { r.getX() + 6, r.getY() + 1, r.getWidth() - 12, 12 }, 8.5f, Colour (0xffc8c8d0), Justification::centredRight, 600);
+        }
         label (g, "ROOT", rootLabR.toFloat(), 9.5f, Colour (0xff9a9aa5), Justification::centredLeft, 700);
     }
     void refreshControls()
@@ -939,6 +1112,7 @@ private:
         vstB.setButtonText (c["vstName"].toString().isNotEmpty() ? c["vstName"].toString() + juce::String::fromUTF8 ("  \xe2\x96\xbe") : juce::String::fromUTF8 ("VST tanlash  \xe2\x96\xbe"));
         rootBox.setSelectedId ((int) c.getProperty ("root", 60) + 1, juce::dontSendNotification);
         oneShotT.setToggleState ((bool) c["oneShot"], juce::dontSendNotification);
+        arpBox.setSelectedId (plugin.synthArp (sel) + 1, juce::dontSendNotification);
         const char* ids[] = { "cutoff", "reso", "attack", "release", "glide", "drive", "width", "sidechain" };
         for (int i = 0; i < 8; ++i) knobs[i].setValue ((double) c[ids[i]], juce::dontSendNotification);
         levelS.setValue ((double) c["level"], juce::dontSendNotification);
@@ -1098,7 +1272,7 @@ private:
         label (g, "GRID", snapLabR.toFloat(), 9, Colour (0xff9a9aa5), Justification::centredLeft, 700);
         label (g, String::fromUTF8 ("\xe2\x86\x94"), hLabR.toFloat(), 13, Colour (0xff9a9aa5), Justification::centred, 700);
         label (g, String::fromUTF8 ("\xe2\x86\x95"), vLabR.toFloat(), 13, Colour (0xff9a9aa5), Justification::centred, 700);
-        label (g, String::fromUTF8 ("x") + String (hZoom, hZoom == std::floor (hZoom) ? 0 : 1), { (float) rollR.getX() + 14, (float) rollR.getY() + 30, 60, 24 }, 10, Colour (0xff6b6b76), Justification::centredLeft, 600);
+        label (g, "ARP", arpLabR.toFloat(), 9, Colour (0xff9a9aa5), Justification::centredLeft, 700);
         const int bpb = jmax (2, (int) t.getProperty ("bpb", 4));
         const double beats = loopBeats();
         cachedNotes = plugin.synthNotes (part, sel);

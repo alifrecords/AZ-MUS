@@ -83,7 +83,7 @@ constexpr int numPresets = (int) std::size (presets);
 inline int firstPresetOf (int layer) { for (int i = 0; i < numPresets; ++i) if (presets[i].layer == layer) return i; return 0; }
 
 // ---------------------------------------------------------------- janrlar
-enum BassStyle { bsLock = 0, bs808, bsOffbeat, bsLog, bsDembow, bsWalk, bsTumbao };
+enum BassStyle { bsLock = 0, bs808, bsOffbeat, bsLog, bsDembow, bsWalk, bsTumbao, bsOctave };
 enum KeysStyle { ksOffbeat = 0, ksLofi, ksBlock, ksMontuno };
 struct Genre
 {
@@ -108,6 +108,21 @@ inline const Genre genres[] = {
     { "arab",      "Arab / Maqom",      90, 110, 4, { { 0, 1, 0, 6 }, { 0, 3, 1, 0 }, { 0, 6, 5, 1 }, { 3, 1, 0, 0 } }, bsDembow,  ksMontuno, 0.25f, { 1, 7, 10, 12, 15, 17 }, false },
     { "hind",      "Hind / Bollywood",  90, 110, 7, { { 0, 1, 0, 4 }, { 0, 3, 4, 0 }, { 0, 1, 5, 4 }, { 3, 4, 1, 0 } }, bsLock,    ksBlock,   0.25f, { 1, 5, 10, 12, 15, 16 }, false },
     { "latin",     "Latin",             95, 110, 1, { { 0, 3, 4, 3 }, { 1, 4, 0, 5 }, { 5, 3, 0, 4 }, { 0, 5, 1, 4 } }, bsTumbao,  ksMontuno, 0.25f, { 1, 5, 9, 11, 15, 17 }, true  },
+    // ---- zamonaviy pop (2025-2026: radio, Suno va TikTok'da eng ko'p uchraydigan uslublar)
+    { "dancepop",  "Dance Pop",        112, 124, 0, { { 0, 5, 2, 6 }, { 0, 3, 5, 6 }, { 0, 6, 5, 4 }, { 5, 6, 0, 3 } }, bsOctave,  ksOffbeat, 0.25f, { 4, 6, 8, 13, 14, 18 }, false },
+    { "synthwave", "Synthwave / 80s",  100, 118, 0, { { 0, 5, 3, 6 }, { 0, 6, 5, 6 }, { 0, 3, 0, 6 }, { 5, 3, 0, 6 } }, bsOctave,  ksBlock,   0.25f, { 2, 6, 8, 13, 14, 18 }, false },
+    { "afrobeats", "Afrobeats",         98, 112, 1, { { 0, 5, 3, 4 }, { 0, 3, 5, 4 }, { 5, 3, 0, 4 }, { 0, 3, 4, 3 } }, bsLog,     ksOffbeat, 0.25f, { 3, 5, 10, 11, 15, 16 }, true  },
+    { "jersey",    "Jersey Club",      136, 145, 0, { { 0, 5, 2, 6 }, { 0, 3, 6, 5 }, { 0, 0, 5, 6 }, { 5, 6, 0, 0 } }, bs808,     ksBlock,   0.25f, { 0, 6, 9, 13, 14, 18 }, false },
+    { "ukg",       "UK Garage",        128, 136, 2, { { 0, 3, 6, 3 }, { 0, 4, 3, 6 }, { 0, 6, 3, 4 }, { 3, 4, 0, 6 } }, bsLock,    ksLofi,    0.25f, { 2, 6, 9, 13, 14, 16 }, true  },
+    { "baile",     "Baile Funk",       125, 135, 5, { { 0, 1, 0, 6 }, { 0, 5, 1, 0 }, { 0, 1, 2, 1 }, { 0, 6, 0, 1 } }, bs808,     ksBlock,   0.25f, { 0, 7, 9, 13, 15, 18 }, false },
+    { "pluggnb",   "Pluggnb",          140, 160, 1, { { 0, 5, 3, 4 }, { 3, 4, 2, 5 }, { 5, 3, 0, 4 }, { 0, 4, 5, 3 } }, bs808,     ksLofi,    0.333f,{ 0, 6, 10, 12, 15, 16 }, true  },
+    { "hyperpop",  "Hyperpop",         150, 170, 1, { { 0, 4, 5, 3 }, { 5, 3, 0, 4 }, { 0, 5, 3, 4 }, { 3, 4, 5, 5 } }, bs808,     ksBlock,   0.125f,{ 2, 6, 8, 13, 14, 18 }, false },
+};
+// har janrga mos AZ BEAT ritmi (BeatStyles.h dagi nom): janr tanlanganda beat ham shu uslubga o'tadi
+inline const char* genreBeatStyle[] = {
+    "Afro House 122", "Amapiano 113", "Trap 140", "UK Drill 142", "Reggaeton (Dembow) 95", "Deep House 122", "Phonk 130",
+    "Lo-fi 82", "K-pop 120", "O'zbek pop 118", "Lazgi 6/8", "Maqsum 4/4", "Bhangra 100", "Son clave 3-2",
+    "Dance Pop 118", "Synthwave 110", "Afrobeats 105", "Jersey Club 140", "UK Garage 2-step 132", "Baile Funk 130", "Pluggnb 150", "Hyperpop 160",
 };
 constexpr int numGenres = (int) std::size (genres);
 
@@ -133,6 +148,45 @@ constexpr int loopBars = 4;
 // ---------------------------------------------------------------- notalar
 struct Note { float start = 0, len = 0.25f; int pitch = 60, vel = 100; };
 using NoteList = std::vector<Note>;
+inline void arpBar (int st, std::vector<int> c, float t0, float bar, juce::Random& rnd, NoteList& out)
+{
+    if (c.empty()) return;
+    std::sort (c.begin(), c.end());
+    std::vector<int> pool; for (int o = 0; o < 2; ++o) for (auto p : c) pool.push_back (p + 12 * o);
+    const int n = (int) pool.size();
+    auto add = [&] (float s, float l, int p, int v) { if (s < bar - 1e-4f) out.push_back ({ t0 + s, juce::jmin (l, bar - s), juce::jlimit (0, 127, p), juce::jlimit (1, 127, v) }); };
+    auto acc = [] (float s) { return std::abs (s - std::round (s)) < 1e-3f ? 106 : 84; };
+    auto mask = [&] (const char* m, float rate, auto pick)
+    {
+        const int L = (int) std::strlen (m); int k = 0;
+        for (int i = 0; i * rate < bar - 1e-3f; ++i) if (m[i % L] == 'x') pick (i * rate, k++);
+    };
+    int i = 0;
+    switch (st)
+    {
+        case 1: for (float s = 0; s < bar - 1e-3f; s += 0.25f) add (s, 0.2f, pool[(size_t) (i++ % n)], acc (s)); break;
+        case 2: for (float s = 0; s < bar - 1e-3f; s += 0.25f) add (s, 0.2f, pool[(size_t) (n - 1 - i++ % n)], acc (s)); break;
+        case 3: { int dir = 1; for (float s = 0; s < bar - 1e-3f; s += 0.25f) { add (s, 0.2f, pool[(size_t) i], acc (s)); i += dir; if (i >= n - 1 || i <= 0) dir = -dir; i = juce::jlimit (0, n - 1, i); } break; }
+        case 4: { std::vector<int> q; for (int a = 0, b = n - 1; a <= b; ++a, --b) { q.push_back (pool[(size_t) a]); if (a != b) q.push_back (pool[(size_t) b]); }
+                  for (float s = 0; s < bar - 1e-3f; s += 0.25f) add (s, 0.2f, q[(size_t) (i++ % (int) q.size())], acc (s)); break; }
+        case 5: for (float s = 0; s < bar - 1e-3f; s += 0.25f) add (s, 0.2f, pool[(size_t) rnd.nextInt (n)], acc (s) - 6 + rnd.nextInt (12)); break;
+        case 6: mask ("x-xx-xx-x-xx-x-x", 0.25f, [&] (float s, int) { for (auto p : c) add (s, 0.14f, p + 12, acc (s) - 4); }); break;
+        case 7: for (float g = 0; g < bar - 1e-3f; g += 2.0f) for (float o : { 0.0f, 0.75f, 1.5f }) add (g + o, 0.6f, pool[(size_t) (i++ % n)], o == 0 ? 108 : 92); break;
+        case 8: for (float s = 0; s < bar - 1e-3f; s += 1.0f / 3.0f) { add (s, 0.28f, pool[(size_t) ((i * 2) % n)] + (i % 6 == 5 ? 12 : 0), acc (s)); ++i; } break;
+        case 9: for (float s = 0; s < bar - 1e-3f; s += 0.5f) add (s, 0.38f, c[0] + ((i++ % 2) ? 12 : 0), (i % 2) ? 84 : 108); break;
+        case 10: { const int lo = c[0], mi = c[(size_t) juce::jmin (1, (int) c.size() - 1)], hi = c[(size_t) juce::jmin (2, (int) c.size() - 1)];
+                   const int seq[4] = { lo, hi, mi, hi }; for (float s = 0; s < bar - 1e-3f; s += 0.5f) add (s, 0.45f, seq[i++ % 4], (i % 4 == 1) ? 100 : 82); break; }
+        case 11: for (float b = 0; b < bar - 1e-3f; b += 1.0f)
+                 { const int p = pool[(size_t) ((i++ * 2) % n)] + 12; for (int k = 0; k < 4; ++k) add (b + k * 0.125f, 0.1f, p, 110 - k * 8); add (b + 0.5f, 0.2f, pool[(size_t) ((i * 2 + 1) % n)] + 12, 92); }
+                 break;
+        case 12: mask ("x--x--x-x-x--x--", 0.25f, [&] (float s, int) { add (s, 0.22f, pool[(size_t) rnd.nextInt (n)], acc (s) + 4); }); break;
+        case 13: for (float s = 0; s < bar - 1e-3f; s += 0.5f) { const bool off = (i++ % 2) == 1; add (s, 0.3f, off ? c.back() + 12 : c[(size_t) juce::jmin (1, (int) c.size() - 1)] + 12, off ? 104 : 80); } break;
+        case 14: for (float s = 0; s < bar - 1e-3f; s += 0.25f) add (s, 0.22f, pool[(size_t) (i++ % 3)] + ((int) (s / 2) % 2 ? 12 : 0), acc (s)); break;
+        case 15: for (float s = 0; s < bar - 1e-3f; s += 0.5f) { const bool off = (i % 2) == 1; if (rnd.nextFloat() > 0.3f || ! off) add (s + (off ? 0.08f : 0.0f), 0.45f, pool[(size_t) (i % n)], off ? 78 : 92); ++i; } break;
+        case 16: mask ("x-x-x--x-x-x--x-", 0.25f, [&] (float s, int k) { add (s, 0.18f, pool[(size_t) ((n / 2 + k) % n)], acc (s)); }); break;
+        default: break;
+    }
+}
 inline juce::String notesToString (const NoteList& v)
 {
     juce::String s;
@@ -205,7 +259,16 @@ inline int kickRootFromSample (const juce::AudioBuffer<float>& b, double sr)
 }
 
 // ---------------------------------------------------------------- generator
-struct GenParams { int genre = 0, key = 9, mode = 0, mood = 0, seed = 1; int prog[4] { 0, 5, 2, 6 }; BeatInfo beat; };
+struct GenParams { int genre = 0, key = 9, mode = 0, mood = 0, seed = 1, arp = 0; int prog[4] { 0, 5, 2, 6 }; BeatInfo beat; };
+
+// ---------------------------------------------------------------- ARP banki (zamonaviy arpedjio usullari)
+inline const char* arpStyles[] = {
+    "Janrga mos (avto)", "Up 1/16", "Down 1/16", "Up-Down 1/16", "Converge (chetdan markazga)", "Random 1/16",
+    "Trance gate 1/16", "Tresillo 3-3-2", "Pluggnb triol 1/8T", "Octave pump 1/8 (Synthwave)", "Alberti 1/8 (Pop piano)",
+    "Hyperpop stutter 1/32", "Amapiano log 1/16", "Dance pop pulse 1/8", "Melodic techno 3/16 roll", "Lo-fi lazy 1/8", "Afro bell 1/16",
+};
+constexpr int numArpStyles = (int) std::size (arpStyles);
+static_assert (std::size (genreBeatStyle) == std::size (genres), "har janrga beat uslubi");
 struct Song { NoteList notes[numParts][numLayers]; int prog[4] {}, bridgeProg[4] {}; };
 
 inline int scaleNote (int key, int mode, int degree, int octave)
@@ -330,6 +393,9 @@ inline Song generate (const GenParams& gp)
                     for (int i = 0; i < bpb && i < 4; ++i) addB ((float) i, 0.9f, walk[i], i == 0 ? 108 : 92);
                     break;
                 }
+                case bsOctave:   // disko / synthwave: 1/8 oktava
+                    for (float s = 0; s < bar - 1e-3f; s += 0.5f) addB (s, 0.34f, ((int) (s * 2) % 2) ? root1 + 12 : root1, ((int) (s * 2) % 2) ? 92 : 110);
+                    break;
                 case bsTumbao:
                 {
                     const int nxt = scaleNote (key, mode, prog[(b + 1) % 4], 2);
@@ -368,7 +434,13 @@ inline Song generate (const GenParams& gp)
                     N[lPluck].push_back ({ t0 + s, 0.2f, p, 82 + rnd.nextInt (24) });
                 }
             }
-            // ---- Arp: yuqoriga-pastga, 2 oktava
+            // ---- Arp: ARP bankidan tanlangan usul yoki janrga mos (yuqoriga-pastga, 2 oktava)
+            if (gp.arp > 0)
+            {
+                std::vector<int> c; for (auto p : tri) c.push_back (p + 12);
+                arpBar (gp.arp, c, t0, bar, rnd, N[lArp]);
+            }
+            else
             {
                 std::vector<int> seq;
                 for (int o = 0; o < 2; ++o) for (auto p : tri) seq.push_back (p + 12 + o * 12);
@@ -421,6 +493,7 @@ struct LayerRT
     int src = srcSynth, role = 0;                                  // manba; generator roli (-1 = qo'lda)
     std::shared_ptr<const juce::AudioBuffer<float>> smp;           // audio sample (src == srcSample)
     double smpRate = 48000; int root = 60; bool oneShot = false;
+    float smpStart = 0, smpEnd = 1, fadeIn = 0.002f, fadeOut = 0.01f;   // tanlangan qism (0..1) va fade (soniya)
 };
 
 // audio sample'ning asosiy tonini aniqlash (NSDF avtokorrelyatsiya, 30..2000 Hz); -1 = aniqlanmadi
@@ -478,7 +551,9 @@ public:
         {
             v->env = 0; v->stage = 0; v->fenv = 1; v->fmIdx = 1;
             for (int i = 0; i < 7; ++i) v->ph[i] = rndf.nextFloat();
-            v->subPh = 0; v->s1[0] = v->s1[1] = v->s2[0] = v->s2[1] = 0; v->spos = 0;
+            v->subPh = 0; v->s1[0] = v->s1[1] = v->s2[0] = v->s2[1] = 0;
+            v->spos = L.smp != nullptr ? (double) L.smpStart * L.smp->getNumSamples() : 0.0;
+            v->sStart = v->spos;
         }
     }
     // L/R: quruq chiqish, FL/FR: reverb'ga yuborish
@@ -522,11 +597,15 @@ public:
                 if (P.smp != nullptr)
                 {   // audio sample: nota balandligiga qarab tezlik
                     const auto& sb = *P.smp; const int SN = sb.getNumSamples();
+                    const double endPos = juce::jlimit (v.sStart + 2.0, (double) SN - 1.0, (double) P.smpEnd * SN);
                     const int ip = (int) v.spos;
-                    if (ip + 1 >= SN) { v.active = false; break; }
+                    if (ip + 1 >= SN || v.spos >= endPos) { v.active = false; break; }
                     const float fr = (float) (v.spos - ip);
                     const float* c0 = sb.getReadPointer (0); const float* c1 = sb.getReadPointer (juce::jmin (1, sb.getNumChannels() - 1));
-                    l = (c0[ip] + (c0[ip + 1] - c0[ip]) * fr) * 4.5f; r = (c1[ip] + (c1[ip + 1] - c1[ip]) * fr) * 4.5f;
+                    // fade in / fade out (tanlangan qism chetlarida yumshoq kirish va chiqish — chertish bo'lmaydi)
+                    const double fi = juce::jmax (1.0, (double) P.fadeIn * P.smpRate), fo = juce::jmax (1.0, (double) P.fadeOut * P.smpRate);
+                    const float fg = (float) juce::jmin (1.0, (v.spos - v.sStart) / fi) * (float) juce::jmin (1.0, (endPos - v.spos) / fo);
+                    l = (c0[ip] + (c0[ip + 1] - c0[ip]) * fr) * 4.5f * fg; r = (c1[ip] + (c1[ip + 1] - c1[ip]) * fr) * 4.5f * fg;
                     v.spos += P.smpRate / rate * v.freq / (440.0 * std::pow (2.0, (P.root - 69) / 12.0));
                 }
                 else
@@ -598,7 +677,7 @@ private:
     struct Voice
     {
         bool active = false, release = false; int layer = 0, delay = 0, stage = 0;
-        double freq = 440, target = 440, ph[7] {}, subPh = 0, gate = -1, age = 0, spos = 0; float glideK = 0;
+        double freq = 440, target = 440, ph[7] {}, subPh = 0, gate = -1, age = 0, spos = 0, sStart = 0; float glideK = 0;
         float env = 0, fenv = 1, fmIdx = 1, vel = 1, s1[2] {}, s2[2] {};
         LayerRT L;
     };

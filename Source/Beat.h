@@ -725,6 +725,7 @@ public:
         c.setProperty ("cutoff", 14000.0, nullptr); c.setProperty ("reso", 0.1, nullptr); c.setProperty ("attack", 1.0, nullptr);
         c.setProperty ("release", 160.0, nullptr); c.setProperty ("drive", 0.0, nullptr); c.setProperty ("glide", 0.0, nullptr);
         c.setProperty ("oneShot", b->getNumSamples() / sr < 1.2, nullptr);
+        c.setProperty ("smpStart", 0.0, nullptr); c.setProperty ("smpEnd", 1.0, nullptr); c.setProperty ("fadeIn", 2.0, nullptr); c.setProperty ("fadeOut", 10.0, nullptr);
         return true;
     }
     void applyPresetTo (juce::ValueTree c, int pi, juce::UndoManager* u)
@@ -795,13 +796,26 @@ public:
         auto pr = intList (t["prog"], 0); for (int i = 0; i < 4; ++i) gp.prog[i] = pr[i];
         return gp;
     }
-    void synthGenerateTrack (int l)
+    void synthGenerateTrack (int l) { writeTrackNotes (l, synthGenParams (analyseBeat()), l < synth::numLayers); }
+    int synthArp (int l) { return juce::jlimit (0, synth::numArpStyles - 1, (int) synthLayer (l).getProperty ("arp", 0)); }
+    // trek notalari: o'z roli bo'yicha yoki ARP bankidagi usul bilan
+    void writeTrackNotes (int l, const synth::GenParams& base, bool sameSeed)
     {
-        const int r = synthRole (l); if (r < 0) return;
-        auto gp = synthGenParams (analyseBeat()); gp.seed = gp.seed * 31 + l * 7;
-        auto song = synth::generate (gp);
+        const int r = synthRole (l), arp = synthArp (l);
+        if (r < 0 && arp == 0) return;   // qo'lda chiziladigan trek — tegilmaydi
+        auto g2 = base; if (! sameSeed) g2.seed = base.seed * 31 + l * 7;
+        g2.arp = arp;
+        const int from = arp > 0 ? (int) synth::lArp : r;
+        auto s2 = synth::generate (g2);
         auto t = synthTree();
-        for (int part = 0; part < synth::numParts; ++part) t.setProperty (noteKey (part, l), synth::notesToString (song.notes[part][r]), um());
+        for (int part = 0; part < synth::numParts; ++part) t.setProperty (noteKey (part, l), synth::notesToString (s2.notes[part][from]), um());
+    }
+    // janrga mos beat uslubi (BeatStyles.h): -1 = topilmadi
+    static int beatStyleForGenre (int g)
+    {
+        if (g < 0 || g >= synth::numGenres) return -1;
+        for (int i = 0; i < beat::numStyles; ++i) if (juce::String (beat::styles[i].name) == synth::genreBeatStyle[g]) return i;
+        return -1;
     }
     // generatsiya: janr/lad/akkord saqlanadi, notalar qatlamlarga yoziladi
     void synthGenerate (bool newSeed, bool keepProg = false)
@@ -820,6 +834,7 @@ public:
         if (keepProg) { auto pr = intList (t["prog"], 0); for (int i = 0; i < 4; ++i) gp.prog[i] = pr[i]; }
         else { for (int i = 0; i < 4; ++i) gp.prog[i] = synth::genres[g].prog[gp.mood][i]; }
         juce::StringArray ps; for (int i = 0; i < 4; ++i) ps.add (juce::String (gp.prog[i]));
+        gp.arp = synthArp (synth::lArp);
         auto song = synth::generate (gp);
         edit.getUndoManager().beginNewTransaction ("AZ SYNTH");
         t.setProperty ("prog", ps.joinIntoString (","), um());
@@ -827,13 +842,8 @@ public:
             for (int l = 0; l < synth::numLayers; ++l)
                 t.setProperty ("n" + juce::String (part) + "_" + juce::String (l), synth::notesToString (song.notes[part][l]), um());
         t.setProperty ("bridgeProg", juce::String (song.bridgeProg[0]) + "," + juce::String (song.bridgeProg[1]) + "," + juce::String (song.bridgeProg[2]) + "," + juce::String (song.bridgeProg[3]), um());
-        for (int l = synth::numLayers; l < synthTrackCount(); ++l)
-        {
-            const int r = synthRole (l); if (r < 0) continue;   // qo'lda chiziladigan trek — tegilmaydi
-            auto g2 = gp; g2.seed = gp.seed * 31 + l * 7;
-            auto s2 = synth::generate (g2);
-            for (int part = 0; part < synth::numParts; ++part) t.setProperty (noteKey (part, l), synth::notesToString (s2.notes[part][r]), um());
-        }
+        for (int l = 0; l < synthTrackCount(); ++l)
+            if (l >= synth::numLayers || (l != synth::lArp && synthArp (l) > 0)) writeTrackNotes (l, gp, l < synth::numLayers);
         t.setProperty ("beatInfo", info.describe(), nullptr); t.setProperty ("bpb", info.bpb, nullptr);
     }
     void synthApplyGenre (int g)
@@ -842,6 +852,9 @@ public:
         g = juce::jlimit (0, synth::numGenres - 1, g);
         t.setProperty ("genre", g, um()); t.setProperty ("mode", synth::genres[g].mode, um());
         for (int l = 0; l < synth::numLayers; ++l) applyPresetTo (synthLayer (l), synth::genres[g].preset[l], um());
+        // beat ham janrga moslashadi (o'chirib qo'yish mumkin: "Beat ham" tugmasi)
+        if ((bool) t.getProperty ("beatFollow", true))
+            if (const int st = beatStyleForGenre (g); st >= 0 && azgate::styleAllowed (st)) applyStyle (st, um());
         synthGenerate (false);
     }
     synth::NoteList synthNotes (int part, int l) { return synth::notesFromString (synthTree()["n" + juce::String (part) + "_" + juce::String (l)].toString()); }
@@ -1293,6 +1306,10 @@ private:
                 if (auto b = synthSampleBuffer (c["smp"].toString(), sr))
                 {
                     L.smp = b; L.smpRate = sr; L.root = juce::jlimit (0, 127, (int) c.getProperty ("root", 60)); L.oneShot = (bool) c["oneShot"];
+                    L.smpStart = juce::jlimit (0.0f, 0.98f, (float) (double) c.getProperty ("smpStart", 0.0));
+                    L.smpEnd = juce::jlimit (L.smpStart + 0.01f, 1.0f, (float) (double) c.getProperty ("smpEnd", 1.0));
+                    L.fadeIn = juce::jmax (0.0005f, (float) (double) c.getProperty ("fadeIn", 2.0) / 1000.0f);
+                    L.fadeOut = juce::jmax (0.0005f, (float) (double) c.getProperty ("fadeOut", 10.0) / 1000.0f);
                     L.unison = 1; L.sub = 0; L.noise = 0; L.envAmt = 0; L.d = 1; L.s = 1; L.octave = 0; L.fx = 0.1f; L.mono = L.role == synth::lBass && L.glide > 0.0005f;
                 }
             }
@@ -1606,6 +1623,8 @@ private:
 class BeatEditor : public te::Plugin::EditorComponent, private juce::Timer, public juce::FileDragAndDropTarget, public juce::DragAndDropTarget, public FrameHeaderProvider
 {
 public:
+    // AZ SYNTH oynasi ostida ko'rsatiladigan mikser bo'limi (tuval koordinatalari)
+    juce::Rectangle<int> mixerBounds() const { return secs.size() > (int) secMix ? secs[secMix]->getBounds() : juce::Rectangle<int>(); }
     explicit BeatEditor (AzBeatPlugin& p) : plugin (p)
     {
         for (auto* b : { &loadKitB, &saveKitB, &defaultB, &sliceB, &toMidiB, &seqB, &clearB, &humanB, &loadSmpB, &revB, &syncB, &muteB, &soloB, &normB, &prevB, &nextB })
@@ -2621,7 +2640,7 @@ public:
             if (stripS (k).contains (e.position)) { v.setProperty ("solo", ! (bool) v["solo"], plugin.um()); refresh(); return; }
             if (stripOut (k).contains (e.position))
             {
-                juce::PopupMenu m; m.addSectionHeader (padName (k) + U (" â chiqish"));
+                juce::PopupMenu m; m.addSectionHeader (padName (k) + U (" \xe2\x86\x92 chiqish"));
                 m.addItem (1, "Master", true, (int) v.getProperty ("bus", 0) == 0);
                 for (int b = 1; b <= beat::numBuses; ++b) m.addItem (b + 1, busName (b), true, (int) v.getProperty ("bus", 0) == b);
                 m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (natToGlobal (stripOut (k).toNearestInt())), [this, k] (int r)
