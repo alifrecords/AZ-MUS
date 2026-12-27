@@ -468,6 +468,8 @@ public:
     static constexpr int designW = 1240, deckH = 600, designH = 880;
 
     std::function<void()> toggleBeatPlay;
+    std::function<void (int)> adaptDeck;         // BEAT + SYNTH'ni dekadagi trek BPM va tonalligiga moslash
+    std::function<String()> adaptStatus;
     std::function<bool()> beatIsPlaying;
     std::function<juce::ValueTree()> getCrate;  // holatdan treklar ro'yxati
     std::function<void (juce::ValueTree)> setCrate;
@@ -481,6 +483,23 @@ public:
         auto btn = [this] (TextButton& b, const String& t, Colour acc = az::red, float rad = 6)
         { addAndMakeVisible (b); b.setButtonText (t); b.getProperties().set ("radius", rad); b.getProperties().set ("accent", (int64) acc.getARGB()); b.setWantsKeyboardFocus (false); };
         btn (addB, "+ TREK"); btn (remB, az::U ("O'CHIRISH"));
+        // vokal / trek → AZ BEAT + AZ SYNTH (BPM va tonallik)
+        button (adaptAutoB, az::U ("AVTO MOS"), az::green, true);
+        adaptAutoB.setTooltip (az::U ("Yoqilsa: dekaga vokal yoki trek yuklanganda AZ BEAT tempi va AZ SYNTH tonalligi o'zi unga moslashadi"));
+        adaptAutoB.onClick = [this] { eng.autoAdapt = adaptAutoB.getToggleState(); };
+        for (int d = 0; d < numDecks; ++d)
+        {
+            button (adaptB[d], String (d == 0 ? "A" : "B") + String::fromUTF8 (" \xe2\x86\x92 BEAT"), d == 0 ? az::red : az::blue);
+            adaptB[d].setTooltip (az::U ("Shu dekadagi trekka hozir moslash: BPM, tonallik (beat va synth)"));
+            adaptB[d].onClick = [this, d] { lastAdapted = d; if (adaptDeck) adaptDeck (d); azgate::track ("dj_adapt"); repaint(); };
+        }
+        button (keyDnB, String::fromUTF8 ("KEY \xe2\x88\x92"), az::dim); button (keyUpB, "KEY +", az::dim);
+        keyDnB.setTooltip (az::U ("Synth tonalligini yarim tonga pasaytirish (keyingi moslashda ham saqlanadi)"));
+        keyDnB.onClick = [this] { eng.adaptKey = jlimit (-6, 6, eng.adaptKey.load() - 1); reAdapt(); };
+        keyUpB.onClick = [this] { eng.adaptKey = jlimit (-6, 6, eng.adaptKey.load() + 1); reAdapt(); };
+        button (halfB, String::fromUTF8 ("\xc2\xbd BPM"), az::dim); button (dblB, String::fromUTF8 ("2\xc3\x97 BPM"), az::dim);
+        halfB.onClick = [this] { eng.adaptMul = jmax (0.25, eng.adaptMul.load() * 0.5); reAdapt(); };
+        dblB.onClick = [this] { eng.adaptMul = jmin (4.0, eng.adaptMul.load() * 2.0); reAdapt(); };
         addB.onClick = [this] { chooseFiles (-1); };
         remB.onClick = [this] { crate.removeSelected(); saveCrate(); };
         startTimerHz (30);
@@ -509,6 +528,14 @@ public:
         // treklar ro'yxati
         const int cy = deckH + 6;
         addB.setBounds (W - 236 - 200, cy, 90, 26); remB.setBounds (W - 236 - 104, cy, 96, 26);
+        {
+            auto row = Rectangle<int> (196, cy + 2, W - 236 - 200 - 8 - 196, 22);
+            adaptAutoB.setBounds (row.removeFromLeft (76)); row.removeFromLeft (3);
+            for (auto& b : adaptB) { b.setBounds (row.removeFromLeft (64)); row.removeFromLeft (3); }
+            keyDnB.setBounds (row.removeFromLeft (44)); row.removeFromLeft (2); keyUpB.setBounds (row.removeFromLeft (44)); row.removeFromLeft (3);
+            halfB.setBounds (row.removeFromLeft (48)); row.removeFromLeft (2); dblB.setBounds (row.removeFromLeft (48)); row.removeFromLeft (6);
+            adaptR = row;
+        }
         crate.setBounds (6, cy, W - 12, getHeight() - cy - 6);
     }
 
@@ -533,6 +560,13 @@ public:
         az::panel (g, m, 10, 0.03f, 0.08f);
         paintMixer (g, m);
         g.setColour (Colours::white.withAlpha (0.06f)); g.drawHorizontalLine (deckH + 1, 6, (float) getWidth() - 6);
+        {
+            String st = adaptStatus ? adaptStatus() : String();
+            const int ks = eng.adaptKey.load(); const double mul = eng.adaptMul.load();
+            if (ks != 0) st << String::fromUTF8 ("  \xc2\xb7  KEY ") << (ks > 0 ? "+" : "") << ks;
+            if (std::abs (mul - 1.0) > 1e-6) st << String::fromUTF8 ("  \xc2\xb7  BPM \xc3\x97") << String (mul, mul < 1 ? 2 : 0);
+            label (g, st, adaptR.toFloat(), 10.5f, az::green, Justification::centredLeft, 600);
+        }
     }
 
     // ---------------------------------------------------------------- fayllar
@@ -568,7 +602,16 @@ private:
     TextButton bankB, seqRecB, seqPlayB, seqClrB;
     XYPad xy { eng };
     Crate crate { eng };
-    TextButton addB, remB;
+    TextButton addB, remB, adaptAutoB, adaptB[numDecks], keyDnB, keyUpB, halfB, dblB;
+    Rectangle<int> adaptR;
+    int lastAdapted = -1;
+    void reAdapt()
+    {
+        eng.everUsed = true;
+        int d = lastAdapted; if (d < 0) for (int k = 0; k < numDecks; ++k) if (eng.deck[k].uiTrack.load() != nullptr) { d = k; break; }
+        if (d >= 0 && adaptDeck) adaptDeck (d);
+        repaint();
+    }
     std::unique_ptr<FileChooser> chooser;
     bool syncing = false;
 
@@ -877,6 +920,8 @@ private:
         badge ("LOOP", az::yellow, D.uiLoop.load());
         badge ("SLIP", az::blue, D.uiSlipActive.load());
         badge ("KEY", az::blue, D.keyLock.load() && t != nullptr);
+        if (t != nullptr && t->key >= 0)
+            label (g, keyLabel (t->key, t->minor), { r.getRight() - 40, r.getBottom() - 15, 36, 12 }, 10.5f, az::green, Justification::centredRight, 700);
     }
 
     void mouseDown (const MouseEvent& e) override   // BPM ustiga bosish: BPM ×2 / ÷2, grid siljitish
@@ -928,6 +973,7 @@ private:
         xfader.setValue (eng.xfader.load(), dontSendNotification); master.setValue (eng.masterLevel.load(), dontSendNotification);
         for (int t = 0; t < numColorFx; ++t) colorB[t].setToggleState (eng.colorType.load() == t, dontSendNotification);
         quantB.setToggleState (eng.quantizeOn.load(), dontSendNotification); beatSyncB.setToggleState (eng.beatSync.load(), dontSendNotification);
+        adaptAutoB.setToggleState (eng.autoAdapt.load(), dontSendNotification);
         xfCurveB.setButtonText (eng.xfCurve.load() == 1 ? "XF: SCRATCH" : "XF: SMOOTH");
         for (int k = 0; k < 4; ++k) fxChB[k].setToggleState (eng.fxCh.load() == k, dontSendNotification);
         fxOnB.setToggleState (eng.fxOn.load(), dontSendNotification); depth.setValue (eng.fxDepth.load(), dontSendNotification);

@@ -12,6 +12,7 @@
 #include <JuceHeader.h>
 #include <array>
 #include <vector>
+#include "BeatFx.h"
 
 namespace az
 {
@@ -83,7 +84,7 @@ constexpr int numPresets = (int) std::size (presets);
 inline int firstPresetOf (int layer) { for (int i = 0; i < numPresets; ++i) if (presets[i].layer == layer) return i; return 0; }
 
 // ---------------------------------------------------------------- janrlar
-enum BassStyle { bsLock = 0, bs808, bsOffbeat, bsLog, bsDembow, bsWalk, bsTumbao, bsOctave };
+enum BassStyle { bsLock = 0, bs808, bsOffbeat, bsLog, bsDembow, bsWalk, bsTumbao, bsOctave, bs808Slide, bsRolling, bsAfro, bsJersey, bsUkg, bsDrill, bsTriplet, bsReese, bsFunk };
 enum KeysStyle { ksOffbeat = 0, ksLofi, ksBlock, ksMontuno };
 struct Genre
 {
@@ -187,6 +188,46 @@ inline void arpBar (int st, std::vector<int> c, float t0, float bar, juce::Rando
         default: break;
     }
 }
+
+// bitta takt akkord o'ynash usuli (Pluck / Keys treklari uchun): v — ovoz yetaklangan akkord
+inline void chordBar (int id, const std::vector<int>& v, float t0, float bar, juce::Random& rnd, NoteList& out)
+{
+    if (v.empty()) return;
+    auto chord = [&] (float s, float l, int vel, float strum = 0.0f)
+    {
+        if (s >= bar - 1e-4f) return;
+        for (size_t k = 0; k < v.size(); ++k)
+        {
+            const float ss = s + strum * (float) k;
+            if (ss < bar - 1e-4f) out.push_back ({ t0 + ss, juce::jmin (l, bar - ss), v[k], juce::jlimit (1, 127, vel - (int) k * 2) });
+        }
+    };
+    auto one = [&] (float s, float l, int p, int vel) { if (s < bar - 1e-4f) out.push_back ({ t0 + s, juce::jmin (l, bar - s), juce::jlimit (0, 127, p), juce::jlimit (1, 127, vel) }); };
+    auto mask = [&] (const char* m, float rate, auto fn) { const int L = (int) std::strlen (m); for (int i = 0; i * rate < bar - 1e-3f; ++i) if (m[i % L] == 'x') fn (i * rate, i); };
+    auto acc = [] (float s) { return std::abs (s - std::round (s)) < 1e-3f; };
+    const int top = v.back(), lo = v.front();
+    switch (id - 201)
+    {
+        case 0:  for (float s = 0.5f; s < bar; s += 1.0f) chord (s, 0.2f, 100); break;
+        case 1:  for (float s = 0; s < bar - 1e-3f; s += 0.5f) chord (s, 0.42f, acc (s) ? 98 : 80, (int) (s * 2) % 2 ? -0.0f : 0.012f); break;
+        case 2:  for (float g = 0; g < bar - 1e-3f; g += 2.0f) for (float o : { 0.0f, 0.75f, 1.5f }) chord (g + o, 0.55f, o == 0 ? 104 : 90); break;
+        case 3:  { int i = 0; const int seq[] = { 0, 2, 1, 2, 3, 2, 1, 2 }; for (float s = 0; s < bar - 1e-3f; s += 0.5f) { const int k = seq[i++ % 8] % (int) v.size(); one (s, 0.9f, v[(size_t) k] + (k == 0 ? -12 : 0), acc (s) ? 92 : 76); } break; }
+        case 4:  mask ("x-xx-x-xx-xx-x-x", 0.25f, [&] (float s, int i) { one (s, 0.14f, i % 3 == 0 ? top : v[(size_t) juce::jmax (0, (int) v.size() - 2)], acc (s) ? 100 : 78); }); break;
+        case 5:  mask ("x--x--x-x-x--x--", 0.25f, [&] (float s, int) { chord (s, 0.2f, acc (s) ? 100 : 86); }); break;
+        case 6:  for (float s = 0; s < bar - 1e-3f; s += 0.5f) chord (s, 0.3f, acc (s) ? 78 : 102); break;
+        case 7:  mask ("x--x--x---x-x---", 0.25f, [&] (float s, int) { chord (s, 0.16f, 104); }); break;
+        case 8:  chord (0, 2.2f, 92, 0.045f); chord (2.5f, 1.4f, 84, 0.045f); break;
+        case 9:  for (float s : { 0.75f, 1.5f, 2.75f, 3.5f }) chord (s * bar / 4, 0.22f, 98); break;
+        case 10: for (float s = 0; s < bar - 1e-3f; s += 0.25f) chord (s, 0.12f, acc (s) ? 100 : 74); break;
+        case 11: mask ("x--x--x---x--x--", 0.25f, [&] (float s, int) { chord (s, 0.35f, 86); }); break;
+        case 12: { int i = 0; for (float s = 0; s < bar - 1e-3f; s += 0.5f) { one (s, 0.3f, (i % 2) ? top : top - 12, 94); if (i % 4 == 1) one (s, 0.3f, v[1 % v.size()], 80); ++i; } break; }
+        case 13: for (float b = 0; b < bar - 1e-3f; b += 1.0f) { for (int k = 0; k < 4; ++k) chord (b + k * 0.125f, 0.1f, 110 - k * 10); chord (b + 0.75f, 0.12f, 96); } break;
+        case 14: chord (0, 1.4f, 80, 0.03f); chord (1.58f, 0.8f, 70, 0.03f); chord (2.83f, 1.0f, 74, 0.03f); break;
+        case 15: chord (0, 1.6f, 92, 0.02f); chord (1.75f, 1.6f, 100, 0.02f); chord (3.5f, 0.5f, 86, 0.02f); one (3.0f, 0.4f, lo - 12, 70); break;
+        default: break;
+    }
+    juce::ignoreUnused (rnd);
+}
 inline juce::String notesToString (const NoteList& v)
 {
     juce::String s;
@@ -259,7 +300,24 @@ inline int kickRootFromSample (const juce::AudioBuffer<float>& b, double sr)
 }
 
 // ---------------------------------------------------------------- generator
-struct GenParams { int genre = 0, key = 9, mode = 0, mood = 0, seed = 1, arp = 0; int prog[4] { 0, 5, 2, 6 }; BeatInfo beat; };
+struct GenParams { int genre = 0, key = 9, mode = 0, mood = 0, seed = 1, arp = 0, bars = 4; int prog[4] { 0, 5, 2, 6 }; BeatInfo beat; };
+
+// ---------------------------------------------------------------- ARP banki trek turiga qarab: bass (101..) va akkord o'ynash (201..)
+inline const char* bassArpStyles[] = {
+    "808 slide (Trap)", "Sub hit (kick bilan)", "Octave pump 1/8 (Disco, Synthwave)", "Offbeat (House)", "Rolling 1/16 (Melodic techno)",
+    "Amapiano log", "Dembow (Reggaeton)", "Afrobeats bounce", "Jersey bounce", "UK Garage skip", "Drill slide", "Pluggnb triol",
+    "Reese hold (DnB)", "Walking (Jazz)", "Tumbao (Latin)", "Funk slap 1/16",
+};
+inline const int bassArpMap[] = { bs808Slide, bsLock, bsOctave, bsOffbeat, bsRolling, bsLog, bsDembow, bsAfro, bsJersey, bsUkg, bsDrill, bsTriplet, bsReese, bsWalk, bsTumbao, bsFunk };
+inline const char* chordArpStyles[] = {
+    "Stab offbeat (House)", "Pop strum 1/8", "Tresillo 3-3-2 akkord", "Piano ballad (arpedjio)", "Afro gitara 1/16", "Amapiano log akkord",
+    "Dance pop pulse 1/8", "K-pop chop 1/16", "R&B rolled chord", "Reggaeton skank", "Synthwave gated 1/16", "Bossa nova",
+    "Montuno (Salsa)", "Hyperpop chop 1/32", "Lo-fi lazy akkord", "Neo-soul push",
+};
+constexpr int numBassArp = (int) std::size (bassArpStyles), numChordArp = (int) std::size (chordArpStyles);
+static_assert (std::size (bassArpMap) == std::size (bassArpStyles), "bass arp");
+inline bool isBassArp (int id) { return id >= 101 && id < 101 + numBassArp; }
+inline bool isChordArp (int id) { return id >= 201 && id < 201 + numChordArp; }
 
 // ---------------------------------------------------------------- ARP banki (zamonaviy arpedjio usullari)
 inline const char* arpStyles[] = {
@@ -268,6 +326,12 @@ inline const char* arpStyles[] = {
     "Hyperpop stutter 1/32", "Amapiano log 1/16", "Dance pop pulse 1/8", "Melodic techno 3/16 roll", "Lo-fi lazy 1/8", "Afro bell 1/16",
 };
 constexpr int numArpStyles = (int) std::size (arpStyles);
+inline juce::String arpStyleName (int id)
+{
+    if (id >= 201 && id < 201 + numChordArp) return juce::String::fromUTF8 (chordArpStyles[id - 201]);
+    if (id >= 101 && id < 101 + numBassArp) return juce::String::fromUTF8 (bassArpStyles[id - 101]);
+    return juce::String::fromUTF8 (arpStyles[juce::jlimit (0, (int) std::size (arpStyles) - 1, id)]);
+}
 static_assert (std::size (genreBeatStyle) == std::size (genres), "har janrga beat uslubi");
 struct Song { NoteList notes[numParts][numLayers]; int prog[4] {}, bridgeProg[4] {}; };
 
@@ -350,27 +414,70 @@ inline Song generate (const GenParams& gp)
         };
         const int lr = rnd.nextInt (4);
         int leadPrev = scaleNote (key, mode, 0, 5);
-        for (int b = 0; b < loopBars; ++b)
+        std::vector<int> prevChord;
+        const int bassSt = isBassArp (gp.arp) ? bassArpMap[gp.arp - 101] : (int) G.bass;
+        const bool bassLow = bassSt == bs808 || bassSt == bs808Slide || bassSt == bsDrill || bassSt == bsTriplet || bassSt == bsReese;
+        for (int b = 0; b < juce::jlimit (1, 16, gp.bars); ++b)
         {
             const float t0 = b * bar;
-            const int deg = prog[b];
+            const int deg = prog[b % 4];
             const auto tri = chordTones (key, mode, deg, 3, false);
             const auto full = chordTones (key, mode, deg, 3, G.sevenths);
-            const int root1 = scaleNote (key, mode, deg, G.bass == bs808 ? 1 : 2);
-            const int fifth1 = scaleNote (key, mode, deg + 4, G.bass == bs808 ? 1 : 2);
+            const int root1 = scaleNote (key, mode, deg, bassLow ? 1 : 2);
+            const int fifth1 = scaleNote (key, mode, deg + 4, bassLow ? 1 : 2);
             // ---- Bass
             auto& B = N[lBass];
             auto addB = [&] (float s, float l, int p, int v) { if (s < bar) B.push_back ({ t0 + s, juce::jmin (l, bar - s), p, v }); };
-            switch (G.bass)
+            switch (bassSt)
             {
+                case bs808Slide:   // kick'da 808, oxirgi zarbda oktavaga sirpanib o'tadi (notalar ustma-ust — glide)
+                    for (size_t i = 0; i < kicks.size(); ++i)
+                    {
+                        const float s = kicks[i], nx = i + 1 < kicks.size() ? kicks[i + 1] : bar;
+                        const bool slide = i + 1 == kicks.size() || rnd.nextFloat() < 0.3f;
+                        addB (s, (nx - s) + 0.06f, root1, i == 0 ? 114 : 100);
+                        if (slide && nx - s > 0.5f) addB (s + (nx - s) * 0.6f, (nx - s) * 0.45f, root1 + (rnd.nextBool() ? 12 : 7), 96);
+                    }
+                    break;
+                case bsRolling:
+                    for (float bt = 0; bt < bar - 1e-3f; bt += 1.0f) for (float o : { 0.25f, 0.5f, 0.75f }) addB (bt + o, 0.2f, o == 0.5f && rnd.nextFloat() < 0.3f ? root1 + 12 : root1, o == 0.5f ? 104 : 90);
+                    break;
+                case bsAfro:
+                    for (float s0 : { 0.0f, 0.75f, 1.5f, 2.5f, 3.25f }) if (s0 * bar / 4 < bar) addB (s0 * bar / 4, 0.4f, s0 == 1.5f ? fifth1 : s0 == 3.25f ? root1 + 12 : root1, s0 == 0 ? 112 : 96);
+                    break;
+                case bsJersey:
+                    for (float s0 : { 0.0f, 1.0f, 2.0f, 2.75f, 3.0f, 3.5f }) if (s0 * bar / 4 < bar) addB (s0 * bar / 4, 0.24f, s0 == 2.75f ? root1 + 12 : root1, s0 == 0 ? 112 : 100);
+                    break;
+                case bsUkg:
+                    for (float s0 : { 0.0f, 0.75f, 2.25f, 2.5f, 3.5f }) if (s0 * bar / 4 < bar) addB (s0 * bar / 4, 0.3f, s0 == 0.75f ? root1 + 12 : s0 == 3.5f ? fifth1 : root1, s0 == 0 ? 110 : 94);
+                    break;
+                case bsDrill:
+                    for (size_t i = 0; i < kicks.size(); ++i)
+                    {
+                        const float s = kicks[i], nx = i + 1 < kicks.size() ? kicks[i + 1] : bar;
+                        const int p = i == 0 ? root1 : (rnd.nextBool() ? scaleNote (key, mode, deg + 2, 1) : fifth1);
+                        addB (s, (nx - s) + 0.08f, p, i == 0 ? 112 : 100);
+                    }
+                    break;
+                case bsTriplet:
+                    addB (0, 1.2f, root1, 112);
+                    for (int k = 0; k < 3; ++k) addB (bar - 1.0f + k / 3.0f, 0.3f, k == 2 ? root1 + 12 : root1, 98);
+                    break;
+                case bsReese:
+                    addB (0, bar * 0.5f + 0.05f, root1, 104); addB (bar * 0.5f, bar * 0.5f - 0.05f, rnd.nextBool() ? fifth1 : root1, 96);
+                    break;
+                case bsFunk:
+                    for (float s0 : { 0.0f, 0.5f, 0.75f, 1.5f, 2.0f, 2.25f, 3.0f, 3.5f, 3.75f }) if (s0 * bar / 4 < bar)
+                        addB (s0 * bar / 4, 0.16f, (s0 == 0.75f || s0 == 2.25f || s0 == 3.75f) ? root1 + 12 : s0 == 3.0f ? fifth1 : root1, (s0 == 0.75f || s0 == 2.25f) ? 112 : 94);
+                    break;
                 case bsLock: case bs808:
                     for (size_t i = 0; i < kicks.size(); ++i)
                     {
                         const float s = kicks[i], nx = i + 1 < kicks.size() ? kicks[i + 1] : bar;
                         int p = root1;
-                        if (G.bass == bs808 && i > 0 && rnd.nextFloat() < 0.25f) p = root1 + 12;
-                        if (G.bass == bsLock && i > 0 && rnd.nextFloat() < 0.2f) p = fifth1;
-                        addB (s, juce::jmax (0.25f, (nx - s) * (G.bass == bs808 ? 1.0f : 0.85f)), p, i == 0 ? 112 : 98);
+                        if (bassSt == bs808 && i > 0 && rnd.nextFloat() < 0.25f) p = root1 + 12;
+                        if (bassSt == bsLock && i > 0 && rnd.nextFloat() < 0.2f) p = fifth1;
+                        addB (s, juce::jmax (0.25f, (nx - s) * (bassSt == bs808 ? 1.0f : 0.85f)), p, i == 0 ? 112 : 98);
                     }
                     break;
                 case bsOffbeat:
@@ -424,7 +531,13 @@ inline Song generate (const GenParams& gp)
                 }
                 for (auto [s, l] : hits) if (s < bar) for (auto p : v) N[lKeys].push_back ({ t0 + s, juce::jmin (l, bar - s), p, 80 + rnd.nextInt (16) });
             }
-            // ---- Pluck: hat ritmida, akkord tovushlari aylanib
+            // ---- Pluck: ARP bankidagi akkord o'ynash usuli yoki hat ritmida, akkord tovushlari aylanib
+            if (isChordArp (gp.arp))
+            {
+                auto v = voiceLead (full, prevChord, 60, 86); prevChord = v;
+                chordBar (gp.arp, v, t0, bar, rnd, N[lPluck]);
+            }
+            else
             {
                 int k = rnd.nextInt (3);
                 for (auto s : hats)
@@ -435,7 +548,7 @@ inline Song generate (const GenParams& gp)
                 }
             }
             // ---- Arp: ARP bankidan tanlangan usul yoki janrga mos (yuqoriga-pastga, 2 oktava)
-            if (gp.arp > 0)
+            if (gp.arp > 0 && gp.arp < 100)
             {
                 std::vector<int> c; for (auto p : tri) c.push_back (p + 12);
                 arpBar (gp.arp, c, t0, bar, rnd, N[lArp]);
@@ -462,10 +575,10 @@ inline Song generate (const GenParams& gp)
                     if (rh[i][0] < 0) break;
                     const float s = rh[i][0] * bar / 4, l = rh[i][1] * bar / 4;
                     const int barOf = (int) (s / bar);
-                    const int dg = prog[juce::jmin (3, b + barOf)];
+                    const int dg = prog[(b + barOf) % 4];
                     const bool strong = std::abs (s - std::round (s)) < 1e-3f;
                     int target;
-                    if (b == 2 && i >= 5) target = scaleNote (key, mode, 0, 5);                       // javob — tonikaga
+                    if (b % 4 == 2 && i >= 5) target = scaleNote (key, mode, 0, 5);                       // javob — tonikaga
                     else if (strong) { const auto ct = chordTones (key, mode, dg, 5, false); target = ct[(size_t) rnd.nextInt (3)]; }
                     else target = leadPrev + (rnd.nextBool() ? 1 : -1) * (rnd.nextBool() ? 1 : 2);
                     // ladga moslash
@@ -478,6 +591,15 @@ inline Song generate (const GenParams& gp)
             }
         }
         if (part != pChorus) { N[lLead].clear(); }
+    }
+    // loop uzunligidan chiqqan notalar kesiladi (1-2 taktli loop)
+    {
+        const float total = (float) juce::jlimit (1, 16, gp.bars) * bar;
+        for (auto& part : song.notes) for (auto& L : part)
+        {
+            L.erase (std::remove_if (L.begin(), L.end(), [total] (const Note& n) { return n.start >= total - 1e-4f; }), L.end());
+            for (auto& n : L) n.len = juce::jmin (n.len, total - n.start);
+        }
     }
     return song;
 }
@@ -494,6 +616,7 @@ struct LayerRT
     std::shared_ptr<const juce::AudioBuffer<float>> smp;           // audio sample (src == srcSample)
     double smpRate = 48000; int root = 60; bool oneShot = false;
     float smpStart = 0, smpEnd = 1, fadeIn = 0.002f, fadeOut = 0.01f;   // tanlangan qism (0..1) va fade (soniya)
+    FxParams fxp;                                                        // trek effektlari (Effect oynasi)
 };
 
 // audio sample'ning asosiy tonini aniqlash (NSDF avtokorrelyatsiya, 30..2000 Hz); -1 = aniqlanmadi
@@ -530,7 +653,26 @@ inline int detectRootNote (const juce::AudioBuffer<float>& b, double sr)
 class Engine
 {
 public:
-    void prepare (double sr) { rate = sr; for (auto& v : voices) v.active = false; duckState = 0; duckK = (float) std::exp (-1.0 / (0.16 * sr)); }
+    void prepare (double sr, int maxBlock = 4096)
+    {
+        rate = sr; for (auto& v : voices) v.active = false; duckState = 0; duckK = (float) std::exp (-1.0 / (0.16 * sr));
+        cap = juce::jmax (512, maxBlock);
+        for (int l = 0; l < maxLayers; ++l) { tfx[(size_t) l].prepare (sr, cap); tb[(size_t) l][0].assign ((size_t) cap, 0.0f); tb[(size_t) l][1].assign ((size_t) cap, 0.0f); fxOn[l] = false; }
+    }
+    // blok boshida: qaysi treklarda effekt bor (ularning ovozi alohida buferga yig'iladi)
+    void beginBlock (const LayerRT* layers, int count, double bpmNow, int n)
+    {
+        bpm = bpmNow; blockN = juce::jmin (n, cap);
+        for (int l = 0; l < maxLayers; ++l)
+        {
+            const bool on = layers != nullptr && l < count && layers[l].fxp.any();
+            if (on) { fxP[l] = layers[l].fxp; std::fill_n (tb[(size_t) l][0].data(), blockN, 0.0f); std::fill_n (tb[(size_t) l][1].data(), blockN, 0.0f); }
+            if (fxOn[l] && ! on) tfx[(size_t) l].reset();
+            fxOn[l] = on;
+        }
+    }
+    float* trackL (int l) { return fxOn[l] ? tb[(size_t) l][0].data() : nullptr; }
+    float* trackR (int l) { return fxOn[l] ? tb[(size_t) l][1].data() : nullptr; }
     void allOff() { for (auto& v : voices) if (v.active) v.release = true; }
     void kick (int offset) { kickAt = juce::jmin (kickAt < 0 ? offset : kickAt, offset); }
     void noteOn (int layer, const LayerRT& L, int pitch, int vel, int offset, double durSamples)
@@ -648,7 +790,8 @@ public:
                 const float sc = 1.0f - P.sidechain * duck * 0.9f;
                 duck *= duckK;
                 const float e = v.env * g * sc;
-                L[i] += l * e; R[i] += r * e;
+                if (fxOn[v.layer] && i < blockN) { tb[(size_t) v.layer][0][(size_t) i] += l * e; tb[(size_t) v.layer][1][(size_t) i] += r * e; }
+                else { L[i] += l * e; R[i] += r * e; }
                 vpk = juce::jmax (vpk, std::abs (l * e));
                 if (P.fx > 0) { FL[i] += l * e * P.fx; FR[i] += r * e * P.fx; }
                 v.age += 1;
@@ -658,6 +801,15 @@ public:
             peaks[v.layer] = juce::jmax (peaks[v.layer], vpk);
         }
         for (int l = 0; l < maxLayers; ++l) { layerPeak[l] = juce::jmax (peaks[l], layerPeak[l].load() * 0.9f); peaks[l] = 0; }
+        // trek effektlari: zanjirdan o'tkazib asosiy chiqishga qo'shiladi (reverb/delay dumi ovoz tugagach ham chalinadi)
+        const int m = juce::jmin (n, blockN);
+        for (int l = 0; l < maxLayers; ++l)
+            if (fxOn[l])
+            {
+                auto* a = tb[(size_t) l][0].data(); auto* b = tb[(size_t) l][1].data();
+                tfx[(size_t) l].process (a, b, m, fxP[l], bpm);
+                juce::FloatVectorOperations::add (L, a, m); juce::FloatVectorOperations::add (R, b, m);
+            }
         // umumiy sidechain holati (kick bo'lmasa ham so'nadi)
         if (kAt >= 0) duckState = std::pow (duckK, (float) (n - kAt));
         else duckState *= std::pow (duckK, (float) n);
@@ -683,6 +835,8 @@ private:
     };
     std::array<Voice, 40> voices; unsigned steal = 0;
     double rate = 48000; float duckState = 0, duckK = 0.999f, peaks[maxLayers] {}; int kickAt = -1;
+    std::array<TrackFx, maxLayers> tfx; std::array<std::array<std::vector<float>, 2>, maxLayers> tb;
+    FxParams fxP[maxLayers]; bool fxOn[maxLayers] {}; int cap = 4096, blockN = 0; double bpm = 120;
     juce::Random rndf;
 };
 
@@ -691,7 +845,7 @@ struct Snap
 {
     LayerRT layers[maxLayers];
     NoteList notes[numParts][maxLayers];
-    bool anySolo = false, songMode = false, enabled = true; int preview = 1, bpb = 4, count = numLayers; float swing = 0;
+    bool anySolo = false, songMode = false, enabled = true; int preview = 1, bpb = 4, count = numLayers, bars = loopBars; float swing = 0;
 };
 } // namespace synth
 } // namespace az

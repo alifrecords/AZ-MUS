@@ -32,6 +32,7 @@ public:
     {
         az::loadLanguage();
         plugin = std::make_unique<AzBeatPlugin> (te::PluginCreationInfo { edit, juce::ValueTree ("PLUGIN") });
+        dj.onTrackReady = [this] (int d) { if (dj.autoAdapt.load()) adaptToDeck (d); };
         bool any = false;
         for (int i = 0; i < beat::numPads; ++i) any |= plugin->pad (i)["file"].toString().isNotEmpty();
         if (! any) plugin->loadDefaultKit (true);
@@ -189,6 +190,29 @@ public:
     te::Edit edit;
     std::unique_ptr<AzBeatPlugin> plugin;
     azdj::Engine dj;                 // AZ DJ dvigateli
+    juce::String adaptText;          // oxirgi moslash: "BEAT ← A · 124.0 BPM · Am"
+    // DJ dekasidagi trek (vokal) BPM va tonalligiga AZ BEAT tempi va AZ SYNTH tonalligini moslash
+    void adaptToDeck (int d)
+    {
+        auto t = dj.lastTrack (d);
+        if (t == nullptr || plugin == nullptr) return;
+        const double bpm = juce::jlimit (40.0, 240.0, t->bpm * dj.adaptMul.load());
+        dj.beatSync = true; dj.everUsed = true;
+        edit.tempoSequence.tempo.bpm = bpm;
+        juce::String ks ("--");
+        if (t->key >= 0)
+        {
+            auto st = plugin->synthTree();
+            const int k = ((t->key + dj.adaptKey.load()) % 12 + 12) % 12;
+            st.setProperty ("key", k, plugin->um()); st.setProperty ("mode", t->minor ? 0 : 1, plugin->um());
+            st.setProperty ("autoKey", false, nullptr);
+            plugin->synthGenerate (false, true);
+            ks = azdj::keyLabel (k, t->minor);
+        }
+        adaptText = juce::String::fromUTF8 ("BEAT + SYNTH \xe2\x86\x90 ") + (d == 0 ? "A" : "B") + juce::String::fromUTF8 (" \xc2\xb7 ")
+                  + juce::String (bpm, 1) + juce::String::fromUTF8 (" BPM \xc2\xb7 ") + ks;
+        azgate::track ("dj_adapt");
+    }
     juce::ValueTree djCrate;         // DJ treklar ro'yxati
     double uiScale = 0.8;
     int uiW = 1035, uiH = 710;   // oyna o'lchami (Kontakt Player hajmi) — loyiha bilan saqlanadi
@@ -455,6 +479,8 @@ private:
         {
             djView = std::make_unique<azdj::DJView> (proc.dj);
             djView->toggleBeatPlay = [this] { auto& tp = proc.edit.transport; tp.internalPlay = ! tp.internalPlay.load(); };
+            djView->adaptDeck = [this] (int d) { proc.adaptToDeck (d); if (synthView) synthView->refreshAll(); };
+            djView->adaptStatus = [this] { return proc.adaptText; };
             djView->beatIsPlaying = [this] { return proc.edit.transport.internalPlay.load() || proc.hostIsPlaying.load(); };
             djView->getCrate = [this] { return proc.djCrate; };
             djView->setCrate = [this] (juce::ValueTree v) { proc.djCrate = v; };

@@ -248,8 +248,8 @@ public:
     void initialise (const te::PluginInitialisationInfo& info) override
     {
         outRate = info.sampleRate > 0 ? info.sampleRate : 48000.0; for (auto& v : voices) v.active = false;
-        synthEng.prepare (outRate);
         hostBlock = juce::jmax (512, info.blockSizeSamples);
+        synthEng.prepare (outRate, juce::jmax (4096, hostBlock));
         {
             const juce::ScopedLock sl (hostLock);
             for (auto& h : hosts) if (h && h->inst) { h->inst->releaseResources(); h->inst->setRateAndBufferSizeDetails (outRate, hostBlock); h->inst->prepareToPlay (outRate, hostBlock);
@@ -794,10 +794,42 @@ public:
         if (! (bool) synthLayer (synth::lBass).getProperty ("lock", true)) gp.beat.kicks.clear();
         if (! (bool) synthLayer (synth::lPluck).getProperty ("lock", true)) gp.beat.hats.clear();
         auto pr = intList (t["prog"], 0); for (int i = 0; i < 4; ++i) gp.prog[i] = pr[i];
+        gp.bars = synthBars();
         return gp;
     }
+    // notalar maydoni uzunligi (takt): 1, 2, 4, 8, 16
+    int synthBars() { const int b = (int) synthTree().getProperty ("bars", synth::loopBars); return b == 1 || b == 2 || b == 8 || b == 16 ? b : 4; }
+    void setSynthBars (int nb)
+    {
+        const int old = synthBars(); if (nb == old || (nb != 1 && nb != 2 && nb != 4 && nb != 8 && nb != 16)) return;
+        auto t = synthTree();
+        const int bpb = juce::jmax (2, (int) t.getProperty ("bpb", 4));
+        const float oldLen = (float) (old * bpb), newLen = (float) (nb * bpb);
+        for (int l = 0; l < synthTrackCount(); ++l)
+            for (int part = 0; part < synth::numParts; ++part)
+            {
+                auto v = synth::notesFromString (t[noteKey (part, l)].toString());
+                synth::NoteList r;
+                if (nb > old) { for (int k = 0; k < nb / old; ++k) for (auto n : v) { n.start += k * oldLen; r.push_back (n); } }   // ko'paytirish: mavjud notalar takrorlanadi
+                else for (auto n : v) if (n.start < newLen - 1e-4f) { n.len = juce::jmin (n.len, newLen - n.start); r.push_back (n); }   // kamaytirish: ortiqchasi kesiladi
+                t.setProperty (noteKey (part, l), synth::notesToString (r), um());
+            }
+        t.setProperty ("bars", nb, um());
+    }
     void synthGenerateTrack (int l) { writeTrackNotes (l, synthGenParams (analyseBeat()), l < synth::numLayers); }
-    int synthArp (int l) { return juce::jlimit (0, synth::numArpStyles - 1, (int) synthLayer (l).getProperty ("arp", 0)); }
+    int synthArp (int l)
+    {
+        const int a = (int) synthLayer (l).getProperty ("arp", 0);
+        return synth::isBassArp (a) || synth::isChordArp (a) ? a : juce::jlimit (0, synth::numArpStyles - 1, a);
+    }
+    // ---- trek effektlari
+    synth::FxParams synthFx (int l) { return synth::fxFromTree (synthLayer (l).getChildWithName ("FX")); }
+    void setSynthFx (int l, const synth::FxParams& p)
+    {
+        auto c = synthLayer (l); auto fx = c.getChildWithName ("FX");
+        if (! fx.isValid()) { fx = juce::ValueTree ("FX"); c.addChild (fx, -1, nullptr); }
+        synth::fxToTree (p, fx);
+    }
     // trek notalari: o'z roli bo'yicha yoki ARP bankidagi usul bilan
     void writeTrackNotes (int l, const synth::GenParams& base, bool sameSeed)
     {
@@ -805,7 +837,7 @@ public:
         if (r < 0 && arp == 0) return;   // qo'lda chiziladigan trek — tegilmaydi
         auto g2 = base; if (! sameSeed) g2.seed = base.seed * 31 + l * 7;
         g2.arp = arp;
-        const int from = arp > 0 ? (int) synth::lArp : r;
+        const int from = synth::isBassArp (arp) ? (int) synth::lBass : synth::isChordArp (arp) ? (int) synth::lPluck : arp > 0 ? (int) synth::lArp : r;
         auto s2 = synth::generate (g2);
         auto t = synthTree();
         for (int part = 0; part < synth::numParts; ++part) t.setProperty (noteKey (part, l), synth::notesToString (s2.notes[part][from]), um());
@@ -834,7 +866,8 @@ public:
         if (keepProg) { auto pr = intList (t["prog"], 0); for (int i = 0; i < 4; ++i) gp.prog[i] = pr[i]; }
         else { for (int i = 0; i < 4; ++i) gp.prog[i] = synth::genres[g].prog[gp.mood][i]; }
         juce::StringArray ps; for (int i = 0; i < 4; ++i) ps.add (juce::String (gp.prog[i]));
-        gp.arp = synthArp (synth::lArp);
+        gp.arp = synthArp (synth::lArp); if (gp.arp >= 100) gp.arp = 0;
+        gp.bars = synthBars();
         auto song = synth::generate (gp);
         edit.getUndoManager().beginNewTransaction ("AZ SYNTH");
         t.setProperty ("prog", ps.joinIntoString (","), um());
@@ -891,7 +924,7 @@ public:
                 if (use && (role < 0 || (S.mask >> role & 1)))
                 {
                     auto notes = synthNotes (S.part, l);
-                    const double loopB = synth::loopBars * bpb, secB = S.bars * bpb;
+                    const double loopB = synthBars() * bpb, secB = S.bars * bpb;
                     for (double m = 0; m < secB - 1e-6; m += loopB)
                         for (auto& n : notes)
                         {
@@ -1142,6 +1175,7 @@ private:
             if (! audible) { hostPeak[(size_t) l] = hostPeak[(size_t) l].load() * 0.9f; continue; }
             const float* a = view.getReadPointer (0); const float* b = view.getReadPointer (view.getNumChannels() > 1 ? 1 : 0);
             const float g = L->level, dk = synthEng.duckCoeff();
+            float* TL = synthEng.trackL (l); float* TR = synthEng.trackR (l);   // trek effektlari bo'lsa — alohida bufer
             float duck = h->duck, pk = 0;
             for (int i = 0; i < n; ++i)
             {
@@ -1149,7 +1183,8 @@ private:
                 const float sc = 1.0f - L->sidechain * duck * 0.9f; duck *= dk;
                 const float xl = a[i] * g * sc, xr = b[i] * g * sc;
                 if (! std::isfinite (xl) || ! std::isfinite (xr)) continue;
-                OL[i] += xl; OR[i] += xr; pk = juce::jmax (pk, std::abs (xl));
+                if (TL != nullptr) { TL[i] += xl; TR[i] += xr; } else { OL[i] += xl; OR[i] += xr; }
+                pk = juce::jmax (pk, std::abs (xl));
             }
             h->duck = duck;
             hostPeak[(size_t) l] = juce::jmax (pk, hostPeak[(size_t) l].load() * 0.9f);
@@ -1162,7 +1197,7 @@ private:
     void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& id) override
     {
         te::Plugin::valueTreePropertyChanged (v, id);
-        if (v == state || v.hasType (beat::PAD) || v.hasType (SYNTH) || v.hasType (SLAYER)) dirty = true;
+        if (v == state || v.hasType (beat::PAD) || v.hasType (SYNTH) || v.hasType (SLAYER) || v.hasType ("FX")) dirty = true;
     }
     void valueTreeChildAdded (juce::ValueTree& a, juce::ValueTree& b) override { te::Plugin::valueTreeChildAdded (a, b); dirty = true; }
     void valueTreeChildRemoved (juce::ValueTree& a, juce::ValueTree& b, int i) override { te::Plugin::valueTreeChildRemoved (a, b, i); dirty = true; }
@@ -1285,6 +1320,7 @@ private:
         ss->preview = juce::jlimit (0, synth::numSections - 1, (int) t.getProperty ("preview", 1));
         ss->bpb = juce::jmax (2, (int) t.getProperty ("bpb", 4)); ss->swing = bs.swing;
         ss->count = synthTrackCount();
+        ss->bars = synthBars();
         for (int l = 0; l < ss->count; ++l)
         {
             auto c = synthLayer (l); auto& L = ss->layers[l];
@@ -1313,6 +1349,7 @@ private:
                     L.unison = 1; L.sub = 0; L.noise = 0; L.envAmt = 0; L.d = 1; L.s = 1; L.octave = 0; L.fx = 0.1f; L.mono = L.role == synth::lBass && L.glide > 0.0005f;
                 }
             }
+            L.fxp = synth::fxFromTree (c.getChildWithName ("FX"));
             ss->anySolo |= L.solo;
             for (int part = 0; part < synth::numParts; ++part) ss->notes[part][l] = synth::notesFromString (t[noteKey (part, l)].toString());
         }
@@ -1352,7 +1389,7 @@ private:
         const double bpm = bpmCache.load();
         const double b0 = fc.editTime.getStart().inSeconds() * bpm / 60.0, b1 = fc.editTime.getEnd().inSeconds() * bpm / 60.0;
         if (b1 <= b0) return;
-        const double barB = ss->bpb, loopB = synth::loopBars * barB, songB = synth::songBars() * barB;
+        const double barB = ss->bpb, loopB = ss->bars * barB, songB = synth::songBars() * barB;
         auto playSection = [&] (int si, double sA, double sE)
         {
             const double w0 = juce::jmax (b0, sA), w1 = juce::jmin (b1, sE);
@@ -1481,6 +1518,8 @@ private:
     {
         if (busBuf.getNumSamples() < n) return;
         busBuf.clear (0, n);
+        if (rtSnap != nullptr) synthEng.beginBlock (rtSnap->layers, rtSnap->count, bpmCache.load(), n);
+        else synthEng.beginBlock (nullptr, 0, 120.0, n);
         processHosts (n, synthEng.pendingKick());
         synthEng.render (busBuf.getWritePointer (0), busBuf.getWritePointer (1), busBuf.getWritePointer (10), busBuf.getWritePointer (11), n);
         float lastPos[beat::numPads]; for (auto& x : lastPos) x = -1;

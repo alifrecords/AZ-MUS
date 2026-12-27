@@ -128,6 +128,7 @@ struct Track
     int wfHop = 300;
     String path, title, artist;
     double cue = 0;                    // kadrlarda (yuklashda saqlangan joydan)
+    int key = -1; bool minor = true;   // tonallik (0 = C ... 11 = B), -1 = aniqlanmadi
     std::array<double, numHot> hot {};
 
     double lengthSec() const { return frames / sr; }
@@ -282,6 +283,61 @@ inline void analyseTrack (Track& t)
     t.firstBeat = fbSec;
 }
 
+// ----------------------------------------------------------------------------- tonallik (xromagramma + Krumhansl profillari)
+inline const char* keyNames[] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B" };
+inline String keyLabel (int k, bool minor) { return k < 0 ? String ("--") : String (keyNames[k % 12]) + (minor ? "m" : ""); }
+inline void detectKey (Track& t)
+{
+    const int ds = jmax (1, (int) std::round (t.sr / 11025.0));
+    const double sr2 = t.sr / ds;
+    const int64 n2 = t.frames / ds;
+    constexpr int order = 13, F = 1 << order, hop = F / 2;
+    if (n2 < F * 2) return;
+    const int64 a = n2 / 20, b = std::min<int64> (n2, a + (int64) (sr2 * 150));
+    std::vector<float> x ((size_t) (b - a));
+    for (int64 i = a; i < b; ++i)
+    {
+        float acc = 0; for (int k = 0; k < ds; ++k) { const auto j = (size_t) ((i * ds + k) * 2); acc += t.pcm[j] + t.pcm[j + 1]; }
+        x[(size_t) (i - a)] = acc / (65536.0f * ds);
+    }
+    dsp::FFT fft (order);
+    std::vector<float> buf ((size_t) F * 2), win ((size_t) F);
+    for (int i = 0; i < F; ++i) win[(size_t) i] = 0.5f - 0.5f * std::cos (MathConstants<float>::twoPi * i / (F - 1));
+    std::vector<int> pcOf ((size_t) F / 2 + 1, -1);
+    for (int k = 1; k <= F / 2; ++k)
+    {
+        const double f = k * sr2 / F;
+        if (f >= 55 && f <= 2000) pcOf[(size_t) k] = (((int) std::lround (69 + 12 * std::log2 (f / 440.0))) % 12 + 12) % 12;
+    }
+    double chroma[12] {};
+    for (size_t f0 = 0; f0 + F <= x.size(); f0 += hop)
+    {
+        std::fill (buf.begin(), buf.end(), 0.0f);
+        for (int i = 0; i < F; ++i) buf[(size_t) i] = x[f0 + (size_t) i] * win[(size_t) i];
+        fft.performFrequencyOnlyForwardTransform (buf.data());
+        double fr[12] {}, tot = 0;
+        for (int k = 1; k <= F / 2; ++k) if (pcOf[(size_t) k] >= 0) { const double m = std::sqrt (buf[(size_t) k]); fr[pcOf[(size_t) k]] += m; tot += m; }
+        if (tot > 1e-6) for (int c = 0; c < 12; ++c) chroma[c] += fr[c] / tot;   // har kadr teng og'irlikda
+    }
+    static const double maj[12] = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
+    static const double mnr[12] = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
+    auto corr = [&] (const double* prof, int root)
+    {
+        double mx = 0, my = 0; for (int i = 0; i < 12; ++i) { mx += chroma[(i + root) % 12]; my += prof[i]; }
+        mx /= 12; my /= 12;
+        double sxy = 0, sxx = 0, syy = 0;
+        for (int i = 0; i < 12; ++i) { const double dx = chroma[(i + root) % 12] - mx, dy = prof[i] - my; sxy += dx * dy; sxx += dx * dx; syy += dy * dy; }
+        return sxx > 0 && syy > 0 ? sxy / std::sqrt (sxx * syy) : -1.0;
+    };
+    double best = -2; int bk = -1; bool bm = true;
+    for (int r = 0; r < 12; ++r)
+    {
+        if (const double c = corr (maj, r); c > best) { best = c; bk = r; bm = false; }
+        if (const double c = corr (mnr, r); c > best) { best = c; bk = r; bm = true; }
+    }
+    if (best > 0.2) { t.key = bk; t.minor = bm; }
+}
+
 inline std::shared_ptr<Track> loadTrackFile (const File& f, AudioFormatManager& fm)
 {
     std::unique_ptr<AudioFormatReader> r (fm.createReaderFor (f));
@@ -308,6 +364,7 @@ inline std::shared_ptr<Track> loadTrackFile (const File& f, AudioFormatManager& 
     t->artist = r->metadataValues.getValue ("artist", r->metadataValues.getValue ("ARTIST", {}));
     if (t->title.isEmpty()) t->title = f.getFileNameWithoutExtension();
     analyseTrack (*t);
+    detectKey (*t);
     t->cue = t->firstBeat * t->sr;
     t->hot.fill (-1.0);
     return t;
@@ -416,6 +473,12 @@ public:
     std::atomic<float> fxDepth { 0.5f };
     std::atomic<bool> fxOn { false }, fxRelease { false };
     std::atomic<bool> beatSync { false };        // AZ BEAT temp/fazasini master dekaga bog'lash
+    // vokal / trek yuklanganda AZ BEAT va AZ SYNTH unga moslashadi (BPM, tonallik)
+    std::atomic<bool> autoAdapt { true };
+    std::atomic<int> adaptKey { 0 };             // tonallikni qo'shimcha surish (yarim ton)
+    std::atomic<double> adaptMul { 1.0 };        // BPM ×½ / ×2
+    std::function<void (int)> onTrackReady;      // foydalanuvchi trek yuklagach (message thread)
+    std::shared_ptr<Track> lastTrack (int d) const { return deck[d].keep.empty() ? nullptr : deck[d].keep.back(); }
     std::atomic<bool> seqRec { false }, seqPlay { false };
     std::atomic<int> samplerBank { 0 };         // sampler padlari: 0 = 1-8, 1 = 9-16, 2 = 17-20
     std::atomic<uint32_t> seqGrid[8];           // har pad uchun 16 bit
@@ -468,6 +531,7 @@ public:
                     dk.pending.store (t.get());
                 }
                 if (done) done (t != nullptr);
+                if (t != nullptr && done && onTrackReady) onTrackReady (d);   // faqat foydalanuvchi yuklaganda (loyiha tiklanishida emas)
             });
         });
     }
@@ -481,6 +545,7 @@ public:
         v.setProperty ("quant", quantizeOn.load(), nullptr); v.setProperty ("color", colorType.load(), nullptr);
         v.setProperty ("fxType", fxType.load(), nullptr); v.setProperty ("fxBeat", fxBeatIdx.load(), nullptr); v.setProperty ("fxCh", fxCh.load(), nullptr);
         v.setProperty ("fxDepth", fxDepth.load(), nullptr); v.setProperty ("used", everUsed.load(), nullptr); v.setProperty ("beatSync", beatSync.load(), nullptr);
+        v.setProperty ("autoAdapt", autoAdapt.load(), nullptr); v.setProperty ("adaptKey", adaptKey.load(), nullptr); v.setProperty ("adaptMul", adaptMul.load(), nullptr);
         String sq; for (auto& g : seqGrid) sq << String::toHexString ((int) g.load()) << ","; v.setProperty ("seq", sq, nullptr);
         for (int c = 0; c < numCh; ++c)
         {
@@ -511,6 +576,7 @@ public:
         quantizeOn = (bool) v.getProperty ("quant", true); colorType = (int) v.getProperty ("color", 0);
         fxType = (int) v.getProperty ("fxType", (int) bfEcho); fxBeatIdx = (int) v.getProperty ("fxBeat", 3); fxCh = (int) v.getProperty ("fxCh", 3);
         fxDepth = (float) v.getProperty ("fxDepth", 0.5f); everUsed = (bool) v.getProperty ("used", false); beatSync = (bool) v.getProperty ("beatSync", false);
+        autoAdapt = (bool) v.getProperty ("autoAdapt", true); adaptKey = (int) v.getProperty ("adaptKey", 0); adaptMul = (double) v.getProperty ("adaptMul", 1.0);
         auto sq = StringArray::fromTokens (v.getProperty ("seq").toString(), ",", {});
         for (int i = 0; i < 8; ++i) seqGrid[i] = i < sq.size() ? (uint32_t) sq[i].getHexValue32() : 0u;
         int c = 0, d = 0;
