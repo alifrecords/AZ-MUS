@@ -46,7 +46,7 @@ inline const char* moodNames[] = { "Romantik", "Kuchli", "Qorong'i", "Quvnoq" };
 constexpr int numMoods = 4;
 
 // ---------------------------------------------------------------- presetlar
-enum Wave { wSaw = 0, wSquare, wSine, wTri, wSuper, wBell, wOrgan };
+enum Wave { wSaw = 0, wSquare, wSine, wTri, wSuper, wBell, wOrgan, wString };   // wString: tor modeli (ipak tor, dutor)
 struct Preset
 {
     const char* name; int layer, wave, unison; float detune, sub, noise;
@@ -79,13 +79,16 @@ inline const Preset presets[] = {
     { "E-Piano (Rhodes)", lKeys, wBell,   1, 0.00f, 0.0f, 0.00f, 3500, 0.05f, 0.3f, 0.40f, 0.002f, 1.20f, 0.30f, 0.40f, 0.000f, 0.05f, 0.4f, 0, 0.25f },
     { "Organ",            lKeys, wOrgan,  1, 0.00f, 0.0f, 0.00f, 4500, 0.05f, 0.0f, 0.10f, 0.004f, 0.20f, 0.90f, 0.10f, 0.000f, 0.10f, 0.3f, 0, 0.20f },
     { "Stab Chord",       lKeys, wSuper,  3, 0.07f, 0.0f, 0.00f, 1800, 0.30f, 2.0f, 0.15f, 0.001f, 0.20f, 0.00f, 0.15f, 0.000f, 0.10f, 0.5f, 0, 0.25f },
+    // Tor modeli (ipak torli dutor: yumshoq chertish, tut yog'ochi korpus rezonansi, kvartadagi ikkinchi tor jarangi)
+    { "Dutor (ipak tor)", lPluck, wString, 1, 0.00f, 0.0f, 0.00f, 4200, 0.12f, 0.2f, 0.20f, 0.001f, 3.00f, 0.90f, 0.35f, 0.000f, 0.05f, 0.3f, 0, 0.25f },
+    { "Dutor Lead",       lLead, wString, 1, 0.00f, 0.0f, 0.00f, 4800, 0.12f, 0.2f, 0.20f, 0.001f, 3.00f, 0.90f, 0.40f, 0.000f, 0.08f, 0.2f, 0, 0.30f },
 };
 constexpr int numPresets = (int) std::size (presets);
 inline int firstPresetOf (int layer) { for (int i = 0; i < numPresets; ++i) if (presets[i].layer == layer) return i; return 0; }
 
 // ---------------------------------------------------------------- janrlar
 enum BassStyle { bsLock = 0, bs808, bsOffbeat, bsLog, bsDembow, bsWalk, bsTumbao, bsOctave, bs808Slide, bsRolling, bsAfro, bsJersey, bsUkg, bsDrill, bsTriplet, bsReese, bsFunk };
-enum KeysStyle { ksOffbeat = 0, ksLofi, ksBlock, ksMontuno };
+enum KeysStyle { ksOffbeat = 0, ksLofi, ksBlock, ksMontuno, ksTriol };
 struct Genre
 {
     const char* id; const char* name; int bpmLo, bpmHi, mode;
@@ -118,12 +121,15 @@ inline const Genre genres[] = {
     { "baile",     "Baile Funk",       125, 135, 5, { { 0, 1, 0, 6 }, { 0, 5, 1, 0 }, { 0, 1, 2, 1 }, { 0, 6, 0, 1 } }, bs808,     ksBlock,   0.25f, { 0, 7, 9, 13, 15, 18 }, false },
     { "pluggnb",   "Pluggnb",          140, 160, 1, { { 0, 5, 3, 4 }, { 3, 4, 2, 5 }, { 5, 3, 0, 4 }, { 0, 4, 5, 3 } }, bs808,     ksLofi,    0.333f,{ 0, 6, 10, 12, 15, 16 }, true  },
     { "hyperpop",  "Hyperpop",         150, 170, 1, { { 0, 4, 5, 3 }, { 5, 3, 0, 4 }, { 0, 5, 3, 4 }, { 3, 4, 5, 5 } }, bs808,     ksBlock,   0.125f,{ 2, 6, 8, 13, 14, 18 }, false },
+    // ---- Sharq triol: 4/4 ichida 3 lik bo'linish (12/8 his), Hijoz, "dum . . dum-dum" kick, aylanma doira, dutor
+    { "sharq",     "Sharq triol 12/8", 110, 124, 4, { { 0, 3, 0, 4 }, { 0, 5, 6, 0 }, { 0, 3, 4, 0 }, { 5, 6, 0, 4 } }, bsLock,    ksTriol,   0.333f,{ 1, 7, 20, 19, 15, 16 }, false },
 };
 // har janrga mos AZ BEAT ritmi (BeatStyles.h dagi nom): janr tanlanganda beat ham shu uslubga o'tadi
 inline const char* genreBeatStyle[] = {
     "Afro House 122", "Amapiano 113", "Trap 140", "UK Drill 142", "Reggaeton (Dembow) 95", "Deep House 122", "Phonk 130",
     "Lo-fi 82", "K-pop 120", "O'zbek pop 118", "Lazgi 6/8", "Maqsum 4/4", "Bhangra 100", "Son clave 3-2",
     "Dance Pop 118", "Synthwave 110", "Afrobeats 105", "Jersey Club 140", "UK Garage 2-step 132", "Baile Funk 130", "Pluggnb 150", "Hyperpop 160",
+    "Sharq triol 117",
 };
 constexpr int numGenres = (int) std::size (genres);
 
@@ -527,6 +533,7 @@ inline Song generate (const GenParams& gp)
                     case ksLofi:    hits = { { 0, 1.4f }, { 1.5f, 0.9f }, { 2.5f, 1.4f } }; break;
                     case ksBlock:   hits = { { 0, bar * 0.5f - 0.1f }, { bar * 0.5f, bar * 0.5f - 0.1f } }; break;
                     case ksMontuno: for (float s = 0; s < bar; s += 0.5f) if (rnd.nextFloat() < 0.7f || s == 0) hits.push_back ({ s, 0.3f }); break;
+                    case ksTriol:   for (float bt = 0; bt < bar - 1e-3f; bt += 2.0f) for (float o : { 0.0f, 1.0f, 4.0f / 3.0f }) hits.push_back ({ bt + o, o == 0 ? 0.6f : 0.28f }); break;
                     default: break;
                 }
                 for (auto [s, l] : hits) if (s < bar) for (auto p : v) N[lKeys].push_back ({ t0 + s, juce::jmin (l, bar - s), p, 80 + rnd.nextInt (16) });
@@ -750,6 +757,36 @@ public:
                     l = (c0[ip] + (c0[ip + 1] - c0[ip]) * fr) * 4.5f * fg; r = (c1[ip] + (c1[ip + 1] - c1[ip]) * fr) * 4.5f * fg;
                     v.spos += P.smpRate / rate * v.freq / (440.0 * std::pow (2.0, (P.root - 69) / 12.0));
                 }
+                else if (P.wave == wString)
+                {   // Karplus-Strong tor: yumshoq barmoq chertishi, ipak torning tez so'nadigan yuqori garmonikalari
+                    if (v.age == 0)
+                    {
+                        const double f0 = juce::jlimit (20.0, rate / 8.0, v.freq);
+                        v.kDelay = (float) juce::jlimit (2.0, 4000.0, rate / f0 - 0.5);
+                        const int N = (int) v.kDelay + 3;
+                        const float midi = 69.0f + 12.0f * std::log2 ((float) f0 / 440.0f);
+                        const float t60 = juce::jmap (juce::jlimit (45.0f, 81.0f, midi), 45.0f, 81.0f, 4.2f, 1.9f);
+                        v.kG = std::pow (10.0f, -3.0f / (t60 * (float) f0));
+                        v.kB = 1.0f - juce::jmap (juce::jlimit (45.0f, 81.0f, midi), 45.0f, 81.0f, 0.30f, 0.55f) * (0.8f + 0.2f * v.vel);
+                        // qo'zg'atish: past chastotali shovqin + chertish nuqtasi (torning 1/7 qismi)
+                        float lp = 0; const float lk = juce::jlimit (0.05f, 0.95f, (float) ((2500.0 + 3000.0 * v.vel) / rate * 6.0));
+                        std::array<float, 4096>& kb = v.kb; kb.fill (0);
+                        for (int j = 0; j < N; ++j) { lp += lk * ((rndf.nextFloat() * 2 - 1) - lp); kb[(size_t) j] = lp; }
+                        const int d = juce::jmax (1, (int) (0.14f * (float) N));
+                        for (int j = N - 1; j >= d; --j) kb[(size_t) j] -= 0.45f * kb[(size_t) (j - d)];
+                        v.kw = N; v.kPrev = 0; v.kBody = 0;
+                    }
+                    auto& kb = v.kb;
+                    const float rp = (float) v.kw - v.kDelay;
+                    const int r0 = (int) std::floor (rp); const float fr = rp - (float) r0;
+                    const float a0 = kb[(size_t) (r0 & 4095)], a1 = kb[(size_t) ((r0 + 1) & 4095)];
+                    const float y = a0 + (a1 - a0) * fr;
+                    kb[(size_t) (v.kw & 4095)] = v.kG * ((1.0f - v.kB) * y + v.kB * v.kPrev);
+                    v.kPrev = y; ++v.kw;
+                    v.kBody += 0.02f * (y - v.kBody);                       // korpusning past rezonansi
+                    const float o = (y + 0.6f * v.kBody) * 2.2f;
+                    l = o; r = o * 0.97f;
+                }
                 else
                 {
                 for (int u = 0; u < U; ++u)
@@ -831,6 +868,7 @@ private:
         bool active = false, release = false; int layer = 0, delay = 0, stage = 0;
         double freq = 440, target = 440, ph[7] {}, subPh = 0, gate = -1, age = 0, spos = 0, sStart = 0; float glideK = 0;
         float env = 0, fenv = 1, fmIdx = 1, vel = 1, s1[2] {}, s2[2] {};
+        std::array<float, 4096> kb {}; int kw = 0; float kPrev = 0, kG = 0.999f, kB = 0.4f, kDelay = 100, kBody = 0;   // tor modeli
         LayerRT L;
     };
     std::array<Voice, 40> voices; unsigned steal = 0;

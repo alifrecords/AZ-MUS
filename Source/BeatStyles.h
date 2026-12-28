@@ -63,6 +63,8 @@ inline const Style styles[] = {
     { "Zamonaviy pop", "Baile Funk 130",       0, 130, 0, 0.1f,  { { 0, "X--x--X---X--x--" }, { 8, "X--x--X---X-----" }, { 2, "----X--x----X--x" }, { 18, "x-x-x-x-x-x-x-x-" }, { 11, "--o-----o---o---" } } },
     { "Zamonaviy pop", "Pluggnb 150",          0, 150, 0, 0.0f,  { { 0, "X-------x-x-----" }, { 8, "X-------x-x--x--" }, { 1, "--------X-------" }, { 12, "--------X-------" }, { 3, "x-x-x-x-x-x-x3x-" }, { 4, "------o---------" } } },
     { "Zamonaviy pop", "Hyperpop 160",         0, 160, 0, 0.0f,  { { 0, "X--x----x-x-----" }, { 8, "X--x----x-x-----" }, { 1, "----X-------X---" }, { 2, "----X-------X--x" }, { 3, "x3x-x-x2x-x3x-x-" }, { 19, "--------------x-" } } },
+    // ---------------- Sharq triol (4/4 ichida 3 lik bo'linish: dum . . dum-dum kick, aylanma doira, tak 2 va 4 da)
+    { "Sharq", "Sharq triol 117",              8, 117, 0, 0.0f,  { { 0, "X--xx-X--xx-" }, { 8, "X-----X-----" }, { 2, "---X-----X--" }, { 18, "xoxxx.xoxxx." }, { 16, "--o-x---o-xo" }, { 3, "o-xo-xo-xo-x" }, { 11, ".-----.--x--" } } },
 };
 constexpr int numStyles = (int) std::size (styles);
 
