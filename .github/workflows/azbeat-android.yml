@@ -9,6 +9,7 @@ on:
       - 'Source/BeatSynth.h'
       - 'Source/BeatSynthUI.h'
       - 'Source/BeatStyles.h'
+      - 'Source/BeatFx.h'
       - 'Source/SampleSync.h'
       - 'Source/Theme.h'
       - 'Source/Lang.h'
@@ -17,7 +18,7 @@ on:
 
 env:
   JUCE_TAG: 8.0.10
-  APP_VERSION: 1.4.0
+  APP_VERSION: 1.6.0
   NDK_VERSION: 28.1.13356709
   KEY_URL: https://api.github.com/repos/alifrecords/AZ-Beats/contents/config/license_public_key.txt
 
@@ -132,6 +133,9 @@ jobs:
             O'rnatish: AZ-BEAT-Android.apk ni telefonda oching → "Noma'lum manbalardan o'rnatish"ga ruxsat bering → O'rnatish.
             Ekran: gorizontal (landscape). AZ BEAT oynasi ekran eniga moslanadi, o'ngdagi polosa bilan pastga suriladi; tepada "Fit" — masshtab.
             AZ DJ ("DJ" tabi): 2 deka, jog, hot cue / slicer / roll / pad fx / sampler, mikser, BEAT FX, XY pad, treklar ro'yxati.
+            AZ SYNTH ("SYNTH" tabi): 22 janr (8 zamonaviy pop) — beat ham janrga moslashadi; 16 tagacha trek; o'z audio sample'laringiz (S/E markerlari, fade); ARP banki (arpedjio, bass va akkord usullari); Q / Avto-Q; 1–16 takt; Effect (Reverb, Delay, Chorus, Doubler, Phaser, Saturation, 33 tayyor sozlama); ostida AZ BEAT mikseri.
+            AZ DJ: trek tonalligi aniqlanadi; AVTO MOS — vokal yuklanganda AZ BEAT tempi va AZ SYNTH tonalligi moslashadi (KEY ±, ½/2× BPM).
+            Telefonda tashqi VST instrumentlar ishlamaydi (faqat kompyuterdagi plaginda).
             USB / Bluetooth MIDI klaviatura ulasangiz, padlar klaviaturadan chalinadi.
             DEMO / PRO obuna kompyuterdagi AZ BEAT bilan bir xil ishlaydi.
           files: AZ-BEAT-Android.apk

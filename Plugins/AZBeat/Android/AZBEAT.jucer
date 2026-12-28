@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<JUCERPROJECT name="AZ BEAT" projectType="audioplug" version="1.4.0" bundleIdentifier="com.azimxodjayevmusic.azbeat"
+<JUCERPROJECT name="AZ BEAT" projectType="audioplug" version="1.6.0" bundleIdentifier="com.azimxodjayevmusic.azbeat"
               companyName="Azimxodjayev Music" companyCopyright="Azimxodjayev Music"
               companyWebsite="https://t.me/alifrecords" id="AzBt01" useAppConfig="0"
               addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" cppLanguageStandard="20"
