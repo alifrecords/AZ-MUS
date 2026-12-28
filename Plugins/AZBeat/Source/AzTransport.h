@@ -133,8 +133,8 @@ public:
         auto p = posStart + d;
         const auto pb = getParentComponent()->getLocalBounds().toFloat();
         const float w = (open ? (float) W : (float) H) * scale, hh = (float) H * scale;
-        p.x = jlimit (pb.getX() - w * 0.6f, pb.getRight() - w * 0.4f, p.x);
-        p.y = jlimit (pb.getY(), pb.getBottom() - hh, p.y);
+        p.x = juce::jlimit (pb.getX() - w * 0.6f, pb.getRight() - w * 0.4f, p.x);
+        p.y = juce::jlimit (pb.getY(), pb.getBottom() - hh, p.y);
         pos = p; applyTransform();
     }
     void mouseUp (const juce::MouseEvent&) override
