@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<JUCERPROJECT name="AZ BEAT" projectType="audioplug" version="1.6.1" bundleIdentifier="com.azimxodjayevmusic.azbeat"
+<JUCERPROJECT name="AZ BEAT" projectType="audioplug" version="1.7.0" bundleIdentifier="com.azimxodjayevmusic.azbeat"
               companyName="Azimxodjayev Music" companyCopyright="Azimxodjayev Music"
               companyWebsite="https://t.me/alifrecords" id="AzBt01" useAppConfig="0"
               addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" cppLanguageStandard="20"
@@ -42,13 +42,13 @@
     <ANDROIDSTUDIO targetFolder="Builds/Android" androidMinimumSDK="26" androidVersionCode="10400"
                    androidScreenOrientation="landscape" androidInternetNeeded="1"
                    androidReadMediaAudioPermission="1" androidTheme="@android:style/Theme.NoTitleBar.Fullscreen"
-                   smallIcon="AzIcon" bigIcon="AzIcon" headerPath="../../../Source&#10;../../../../../Source&#10;../../shim"
+                   smallIcon="AzIcon" bigIcon="AzIcon" headerPath="../../../Source&#10;../../../../../Source&#10;../../shim&#10;../../../ThirdParty/signalsmith-stretch/include&#10;../../../ThirdParty/signalsmith-linear/include"
                    androidKeyStore="${user.home}/.android/azbeat.jks" androidKeyStorePass="${System.getenv('AZBEAT_KS_PASS') ?: 'android'}"
                    androidKeyAlias="azbeat" androidKeyAliasPass="${System.getenv('AZBEAT_KS_PASS') ?: 'android'}"
                    androidReadMediaImagesPermission="1" androidReadMediaVideoPermission="1">
       <CONFIGURATIONS>
-        <CONFIGURATION isDebug="1" name="Debug" headerPath="../../../Source&#10;../../../../../Source&#10;../../shim" androidArchitectures="arm64-v8a"/>
-        <CONFIGURATION isDebug="0" name="Release" headerPath="../../../Source&#10;../../../../../Source&#10;../../shim" androidArchitectures="arm64-v8a armeabi-v7a"
+        <CONFIGURATION isDebug="1" name="Debug" headerPath="../../../Source&#10;../../../../../Source&#10;../../shim&#10;../../../ThirdParty/signalsmith-stretch/include&#10;../../../ThirdParty/signalsmith-linear/include" androidArchitectures="arm64-v8a"/>
+        <CONFIGURATION isDebug="0" name="Release" headerPath="../../../Source&#10;../../../../../Source&#10;../../shim&#10;../../../ThirdParty/signalsmith-stretch/include&#10;../../../ThirdParty/signalsmith-linear/include" androidArchitectures="arm64-v8a armeabi-v7a"
                        optimisation="3" linkTimeOptimisation="0"/>
       </CONFIGURATIONS>
       <MODULEPATHS>

@@ -1,0 +1,532 @@
+// =============================================================================
+//  AZ-LOOPS — interfeys (LOOPS tab). Dizayn o'lchami: 1240 × 900
+//  tepada: qidiruv, Metr va Ritm kutubxonasi (DRUM-SEQ bilan bir xil), moslash tugmalari
+//  chapda: kutubxona bo'limlari, paketlar, kategoriyalar, janr
+//  o'rtada: ro'yxat (BPM asl → joriy, tonallik, uslubga moslik %), pastda: pleyer va 4 loop treki
+// =============================================================================
+#pragma once
+#include "AzLoops.h"
+
+namespace azloops
+{
+using az::label; using az::caps; using az::U;
+
+class LoopsView : public Component, private Timer, private ListBoxModel
+{
+public:
+    static constexpr int designW = 1240, designH = 900;
+    std::function<void()> onBeatChanged;       // Metr / uslub o'zgardi — BEAT oynasi yangilansin
+    std::function<String()> usageText;         // "DEMO: 3 / 10 ..." (protsessor beradi)
+
+    LoopsView (Engine& e, az::AzBeatPlugin& p) : eng (e), plugin (p)
+    {
+        auto tb = [this] (TextButton& b, const String& t, bool toggle = false)
+        {
+            addAndMakeVisible (b); b.setButtonText (t); b.getProperties().set ("radius", 5.0f); b.setWantsKeyboardFocus (false);
+            if (toggle) { b.setClickingTogglesState (true); b.setColour (TextButton::buttonOnColourId, Colour (0xff3ddcc8)); b.setColour (TextButton::textColourOnId, Colour (0xff101012)); }
+        };
+        addAndMakeVisible (search);
+        search.setTextToShowWhenEmpty (U ("Qidiruv: nom, janr, teg..."), az::dim);
+        search.setFont (az::font (13.0f)); search.setIndents (10, 7);
+        search.onTextChange = [this] { refreshList(); };
+        tb (refreshB, U ("Yangilash")); refreshB.onClick = [this] { eng.catalog->refresh(); };
+
+        addAndMakeVisible (meterBox);
+        for (int i = 0; i < az::beat::numMeters; ++i) meterBox.addItem (String (U ("Metr: ")) + az::beat::meters[i].name, i + 1);
+        meterBox.setTooltip (U ("BEAT bilan bir xil metr: kataklar, sanoq va loop moslik bahosi shunga qarab o'zgaradi"));
+        meterBox.onChange = [this]
+        {
+            azgate::track ("meter");
+            plugin.edit.getUndoManager().beginNewTransaction ("AZ BEAT metr");
+            plugin.setMeter (meterBox.getSelectedId() - 1, plugin.bars(), plugin.um());
+            if (onBeatChanged) onBeatChanged();
+            refreshList();
+        };
+        tb (styleB, U ("Ritm kutubxonasi \xe2\x96\xbe"));
+        styleB.setColour (TextButton::buttonColourId, Colour (0xffffc04a).withAlpha (0.18f));
+        styleB.setTooltip (U ("DRUM-SEQ uslubi: beat shu ritmga o'tadi, looplar ro'yxati unga moslab saralanadi"));
+        styleB.onClick = [this] { showStyleMenu(); };
+
+        tb (matchB, U ("USLUBGA MOS"), true); tb (halfB, U ("\xc2\xbd / 2\xc3\x97 AVTO"), true); tb (keyB, U ("TONALLIK \xe2\x86\x92 SYNTH"), true); tb (syncB, "SYNC", true);
+        matchB.setTooltip (U ("Ro'yxat joriy uslub, tempo va metrga eng mos looplardan boshlanadi"));
+        halfB.setTooltip (U ("Loop tempi beatdan ikki barobar farq qilsa — half / double-time qilib qo'yiladi (kam cho'ziladi, toza eshitiladi)"));
+        keyB.setTooltip (U ("Tonalligi bor looplar AZ SYNTH tonalligiga o'tkaziladi"));
+        syncB.setTooltip (U ("Tinglash ham BEAT tempi va takt boshiga sinxron"));
+        matchB.onClick = [this] { eng.matchStyle = matchB.getToggleState(); refreshList(); };
+        halfB.onClick  = [this] { eng.autoHalf = halfB.getToggleState(); refreshList(); };
+        keyB.onClick   = [this] { eng.autoKey = keyB.getToggleState(); azgate::track ("loops_key"); refreshList(); };
+        syncB.onClick  = [this] { eng.sync = syncB.getToggleState(); };
+
+        addAndMakeVisible (genreBox); genreBox.onChange = [this] { refreshList(); };
+        tb (freeB, U ("Faqat bepullar"), true); freeB.onClick = [this] { refreshList(); };
+
+        list.setModel (this); list.setRowHeight (40);
+        list.setColour (ListBox::backgroundColourId, Colour (0xff0b0a0d));
+        list.setOutlineThickness (0);
+        addAndMakeVisible (list);
+
+        // pleyer
+        tb (playB, U ("\xe2\x96\xb6  Tinglash")); playB.onClick = [this] { togglePlay(); };
+        tb (addB, U ("+ TREKKA QO'SHISH")); addB.setColour (TextButton::buttonColourId, az::red.withAlpha (0.35f));
+        addB.onClick = [this] { String err; if (! eng.addSelectedToLane (-1, err)) msg = err; else msg = {}; repaint(); };
+        for (auto* s : { &volS, &pitchS })
+        {
+            addAndMakeVisible (s); s->setSliderStyle (Slider::LinearHorizontal); s->setTextBoxStyle (Slider::TextBoxRight, false, 54, 18);
+        }
+        volS.setRange (-30, 6, 0.1); volS.setTextValueSuffix (" dB"); volS.setDoubleClickReturnValue (true, 0);
+        volS.onValueChange = [this] { eng.previewDb = (float) volS.getValue(); };
+        pitchS.setRange (-12, 12, 1); pitchS.setTextValueSuffix (" st"); pitchS.setDoubleClickReturnValue (true, 0);
+        pitchS.onValueChange = [this] { eng.preview.semis = (int) pitchS.getValue(); };
+        addAndMakeVisible (dragChip);
+       #if AZ_MOBILE
+        dragChip.setVisible (false);
+       #endif
+        dragChip.make = [this] (String& err) { return eng.exportPreview (err); };
+        dragChip.onMsg = [this] (const String& m) { msg = m; repaint(); };
+
+        // treklar
+        for (int i = 0; i < Engine::numLanes; ++i)
+        {
+            auto& L = lane[i];
+            tb (L.m, "M", true); tb (L.s, "S", true); tb (L.x, String::fromUTF8 ("\xe2\x9c\x95")); tb (L.dn, "-"); tb (L.up, "+");
+            L.m.setColour (TextButton::buttonOnColourId, az::yellow); L.s.setColour (TextButton::buttonOnColourId, az::green);
+            L.m.onClick = [this, i] { eng.lanes[i].mute = lane[i].m.getToggleState(); };
+            L.s.onClick = [this, i] { eng.lanes[i].solo = lane[i].s.getToggleState(); };
+            L.x.onClick = [this, i] { eng.clearLane (i); };
+            L.dn.onClick = [this, i] { eng.lanes[i].semis = jmax (-12, eng.lanes[i].semis - 1); repaint(); };
+            L.up.onClick = [this, i] { eng.lanes[i].semis = jmin (12, eng.lanes[i].semis + 1); repaint(); };
+            addAndMakeVisible (L.g); L.g.setSliderStyle (Slider::LinearHorizontal); L.g.setTextBoxStyle (Slider::TextBoxRight, false, 50, 18);
+            L.g.setRange (-30, 6, 0.1); L.g.setTextValueSuffix (" dB"); L.g.setDoubleClickReturnValue (true, 0);
+            L.g.onValueChange = [this, i] { eng.lanes[i].gainDb = (float) lane[i].g.getValue(); };
+        }
+        eng.changed = [safe = Component::SafePointer<LoopsView> (this)] { if (auto* v = safe.getComponent()) { v->syncControls(); v->refreshList(); } };
+        setSize (designW, designH);
+        if (eng.catalog->getItems().isEmpty() || ! eng.catalog->isLoading()) eng.catalog->refresh();
+        syncControls(); refreshList();
+        startTimerHz (12);
+    }
+    ~LoopsView() override { eng.changed = nullptr; list.setModel (nullptr); }
+
+    void refreshAll() { syncControls(); refreshList(); }
+
+    void resized() override
+    {
+        search.setBounds (232, 14, 420, 30);
+        refreshB.setBounds (660, 14, 96, 30);
+        int x = 232; const int y = 56;
+        meterBox.setBounds (x, y, 180, 28); x += 186;
+        styleB.setBounds (x, y, 170, 28);
+        x = designW - 16 - (108 + 100 + 138 + 58 + 18);
+        for (auto* b : { &matchB, &halfB, &keyB, &syncB }) { const int w = b == &syncB ? 58 : b == &keyB ? 138 : b == &halfB ? 100 : 108; b->setBounds (x, y, w, 28); x += w + 6; }
+        // chap panel
+        layoutSide();
+        list.setBounds (232, 124, designW - 248, 432);
+        // pleyer
+        playB.setBounds (232, 668, 120, 30);
+        addB.setBounds (360, 668, 160, 30);
+        volS.setBounds (600, 670, 210, 26);
+        pitchS.setBounds (870, 670, 190, 26);
+        dragChip.setBounds (1076, 664, 148, 38);
+        // treklar
+        const int lw = (designW - 248 - 3 * 10) / 4;
+        for (int i = 0; i < Engine::numLanes; ++i)
+        {
+            auto r = laneRect (i).toNearestInt();
+            auto& L = lane[i];
+            L.x.setBounds (r.getRight() - 30, r.getY() + 8, 22, 20);
+            L.s.setBounds (r.getRight() - 58, r.getY() + 8, 24, 20);
+            L.m.setBounds (r.getRight() - 86, r.getY() + 8, 24, 20);
+            L.g.setBounds (r.getX() + 10, r.getBottom() - 34, lw - 96, 24);
+            L.dn.setBounds (r.getRight() - 78, r.getBottom() - 32, 22, 20);
+            L.up.setBounds (r.getRight() - 30, r.getBottom() - 32, 22, 20);
+        }
+    }
+    void paint (Graphics& g) override
+    {
+        g.fillAll (az::bg0);
+        // sarlavha
+        g.setColour (Colour (0xff3ddcc8)); g.fillRoundedRectangle (16, 14, 30, 30, 8);
+        label (g, "AZ", { 16, 14, 30, 30 }, 12, Colour (0xff101012), Justification::centred, 800);
+        label (g, "AZ-LOOPS", { 54, 12, 170, 18 }, 15, az::text, Justification::centredLeft, 800);
+        label (g, eng.catalog->getStatus(), { 54, 30, 170, 14 }, 9, az::dim, Justification::centredLeft, 500);
+        label (g, usageText ? usageText() : String(), { 770, 14, (float) designW - 786, 30 }, 10.5f, Colour (0xff8ab4ff), Justification::centredRight, 600);
+        // moslash qatori
+        const auto ctx = context();
+        const auto sn = plugin.state["styleName"].toString();
+        label (g, (sn.isNotEmpty() ? sn : U ("Uslub tanlanmagan")) + String::fromUTF8 ("  \xc2\xb7  ") + String (ctx.bpm, 1) + " BPM" + (ctx.triplet ? U ("  \xc2\xb7  triol his") : String()),
+               { 594, 56, (float) matchB.getX() - 600, 28 }, 10, az::yellow, Justification::centredLeft, 600);
+        // chap panel fon
+        az::panel (g, { 12, 56, 208, (float) designH - 68 });
+        caps (g, U ("KUTUBXONA"), { 24, 64, 180, 12 }, 8.5f);
+        caps (g, U ("JANR"), { 24, (float) genreBox.getY() - 16, 180, 12 }, 8.5f);
+        for (auto* l : sideLabels) caps (g, l->title, l->r, 8.5f);
+        // ro'yxat sarlavhasi
+        auto hdr = Rectangle<float> (232, 100, (float) designW - 248, 20);
+        caps (g, U ("NOMI"), hdr.withTrimmedLeft (52).withWidth (300), 8, az::dim2);
+        caps (g, "BPM", { hdr.getX() + colBpm, hdr.getY(), 150, 20 }, 8, az::dim2);
+        caps (g, U ("TON"), { hdr.getX() + colKey, hdr.getY(), 90, 20 }, 8, az::dim2);
+        caps (g, U ("USLUBGA MOS"), { hdr.getX() + colMatch, hdr.getY(), 120, 20 }, 8, az::dim2);
+        caps (g, String (filtered.size()) + " ta", hdr.withTrimmedRight (8), 8, az::dim2, Justification::centredRight);
+        paintPlayer (g);
+        paintLanes (g);
+    }
+
+private:
+    // ---------------------------------------------------------------- holat
+    StyleCtx context() const
+    {
+        StyleCtx c;
+        c.bpm = eng.curBpm.load();
+        const int m = jlimit (0, az::beat::numMeters - 1, (int) plugin.state.getProperty ("meter", 0));
+        c.triplet = az::beat::meters[m].sub == 3 || m == 2 || m == 6 || (int) plugin.state.getProperty ("grooveType", 0) == 1;
+        c.styleName = plugin.state["styleName"].toString();
+        if (eng.synthKey) eng.synthKey (c.synthKey, c.synthMinor);
+        return c;
+    }
+    void syncControls()
+    {
+        meterBox.setSelectedId ((int) plugin.state.getProperty ("meter", 0) + 1, dontSendNotification);
+        matchB.setToggleState (eng.matchStyle.load(), dontSendNotification); halfB.setToggleState (eng.autoHalf.load(), dontSendNotification);
+        keyB.setToggleState (eng.autoKey.load(), dontSendNotification); syncB.setToggleState (eng.sync.load(), dontSendNotification);
+        volS.setValue (eng.previewDb.load(), dontSendNotification); pitchS.setValue (eng.preview.semis, dontSendNotification);
+        for (int i = 0; i < Engine::numLanes; ++i)
+        {
+            auto& l = eng.lanes[i]; auto& L = lane[i];
+            L.m.setToggleState (l.mute.load(), dontSendNotification); L.s.setToggleState (l.solo.load(), dontSendNotification);
+            L.g.setValue (l.gainDb.load(), dontSendNotification);
+            for (Component* c : { (Component*) &L.m, (Component*) &L.s, (Component*) &L.x, (Component*) &L.g, (Component*) &L.dn, (Component*) &L.up }) c->setEnabled (l.has);
+        }
+        playB.setButtonText (eng.previewPlaying.load() ? U ("\xe2\x96\xa0  To'xtatish") : U ("\xe2\x96\xb6  Tinglash"));
+    }
+    void togglePlay()
+    {
+        if (! eng.preview.has) return;
+        eng.previewPlaying = ! eng.previewPlaying.load();
+        if (eng.previewPlaying.load()) { eng.preview.pos = 0; azgate::trackT ("loops_play"); }
+        syncControls();
+    }
+
+    // ---------------------------------------------------------------- chap panel
+    struct Entry { int kind; String value, label; };   // 0 — doimiy, 1 — paket, 2 — kategoriya
+    struct SideLabel { String title; Rectangle<float> r; };
+    std::vector<Entry> entries; OwnedArray<TextButton> sideB; OwnedArray<SideLabel> sideLabels; String sideSig; int catIdx = 0;
+    void rebuildSide()
+    {
+        std::vector<Entry> e;
+        const char* fixed[] = { "Hammasi", "Yangi", "Bepul namunalar", "Eng yaxshilar" };
+        for (int i = 0; i < 4; ++i) e.push_back ({ 0, String (i), U (fixed[i]) });
+        for (auto& pk : eng.catalog->getPacks()) e.push_back ({ 1, pk.id, pk.name });
+        for (auto& c : eng.catalog->categories()) e.push_back ({ 2, c, c });
+        String sig; for (auto& x : e) sig << x.kind << ":" << x.value << "|";
+        if (sig == sideSig) return;
+        const auto prev = isPositiveAndBelow (catIdx, (int) entries.size()) ? entries[(size_t) catIdx] : Entry { 0, "0", {} };
+        sideSig = sig; entries = e; sideB.clear(); catIdx = 0;
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            if (entries[i].kind == prev.kind && entries[i].value == prev.value) catIdx = (int) i;
+            auto* b = sideB.add (new TextButton (entries[i].label));
+            b->getProperties().set ("radius", 4.0f); b->setWantsKeyboardFocus (false);
+            b->setColour (TextButton::buttonOnColourId, Colour (0xff3ddcc8).withAlpha (0.35f));
+            b->onClick = [this, i] { catIdx = (int) i; for (int k = 0; k < sideB.size(); ++k) sideB[k]->setToggleState (k == catIdx, dontSendNotification); refreshList(); };
+            addAndMakeVisible (b);
+        }
+        for (int k = 0; k < sideB.size(); ++k) sideB[k]->setToggleState (k == catIdx, dontSendNotification);
+        layoutSide();
+    }
+    void layoutSide()
+    {
+        sideLabels.clear();
+        float y = 80; int lastKind = 0;
+        for (int i = 0; i < sideB.size(); ++i)
+        {
+            const int kind = entries[(size_t) i].kind;
+            if (kind != lastKind)
+            {
+                y += 8;
+                sideLabels.add (new SideLabel { kind == 1 ? U ("SAMPLE PACK'LAR") : U ("KATEGORIYALAR"), { 24, y, 180, 12 } });
+                y += 16; lastKind = kind;
+            }
+            sideB[i]->setBounds (20, (int) y, 192, 24); y += 27;
+        }
+        y += 22;
+        genreBox.setBounds (20, (int) y, 192, 26); y += 32;
+        freeB.setBounds (20, (int) y, 192, 26);
+        repaint();
+    }
+
+    // ---------------------------------------------------------------- ro'yxat
+    struct Row { Item it; float score = 0, feel = -1; double mul = 1; bool cached = false; };
+    std::vector<Row> filtered;
+    static constexpr float colBpm = 470, colKey = 640, colMatch = 760;
+    void refreshList()
+    {
+        rebuildSide();
+        auto items = eng.catalog->getItems();
+        // janrlar
+        {
+            auto gs = eng.catalog->genres(); const auto curG = genreBox.getText();
+            genreBox.clear (dontSendNotification); genreBox.addItem (U ("Barcha janrlar"), 1);
+            for (int i = 0; i < gs.size(); ++i) genreBox.addItem (gs[i], i + 2);
+            const int gi = gs.indexOf (curG); genreBox.setSelectedId (gi >= 0 ? gi + 2 : 1, dontSendNotification);
+        }
+        const Entry cur = isPositiveAndBelow (catIdx, (int) entries.size()) ? entries[(size_t) catIdx] : Entry { 0, "0", {} };
+        const int fixedIdx = cur.kind == 0 ? cur.value.getIntValue() : -1;
+        const auto q = search.getText().trim().toLowerCase();
+        const auto ctx = context();
+        std::vector<Row> rows;
+        for (auto& it : items)
+        {
+            if (fixedIdx == 1 && ! it.isNew) continue;
+            if (fixedIdx == 2 && ! it.isFree) continue;
+            if (fixedIdx == 3 && ! it.isDemo) continue;
+            if (cur.kind == 1 && it.pack != cur.value) continue;
+            if (cur.kind == 2 && it.category != cur.value) continue;
+            if (genreBox.getSelectedId() > 1 && it.genre != genreBox.getText()) continue;
+            if (freeB.getToggleState() && ! it.isFree) continue;
+            if (q.isNotEmpty() && ! (it.name + " " + it.genre + " " + it.category + " " + it.key + " " + it.tags.joinIntoString (" ")).toLowerCase().contains (q)) continue;
+            Row r; r.it = it; r.feel = eng.catalog->feel (it.id);
+            r.score = matchScore (it, r.feel, ctx, eng.autoHalf.load());
+            r.mul = bestMul (it.bpm, ctx.bpm, eng.autoHalf.load());
+            r.cached = eng.catalog->isCached (it);
+            rows.push_back (r);
+        }
+        if (eng.matchStyle.load()) std::stable_sort (rows.begin(), rows.end(), [] (const Row& a, const Row& b) { return a.score > b.score + 1e-4f; });
+        filtered = rows;
+        list.updateContent(); list.repaint();
+        lastCtx = ctx.bpm * 1000 + (ctx.triplet ? 1 : 0) + ctx.styleName.hashCode() % 997 + (ctx.synthKey + 1) * 7;
+        repaint();
+    }
+    int getNumRows() override { return (int) filtered.size(); }
+    void paintListBoxItem (int row, Graphics& g, int w, int h, bool selected) override
+    {
+        if (! isPositiveAndBelow (row, (int) filtered.size())) return;
+        const auto& r = filtered[(size_t) row]; const auto& it = r.it;
+        const bool isSel = eng.preview.has && eng.preview.item.id == it.id;
+        g.setColour (isSel ? Colour (0xff3ddcc8).withAlpha (0.12f) : row % 2 ? Colours::white.withAlpha (0.015f) : Colours::transparentBlack);
+        g.fillRect (0, 0, w, h);
+        if (isSel || selected) { g.setColour (Colour (0xff3ddcc8)); g.fillRect (0, 0, 3, h); }
+        // ▶
+        auto pb = Rectangle<float> (12, (h - 26) * 0.5f, 26, 26);
+        g.setColour (Colours::white.withAlpha (0.08f)); g.fillEllipse (pb);
+        const bool playing = isSel && eng.previewPlaying.load();
+        label (g, playing ? String::fromUTF8 ("\xe2\x96\xa0") : String::fromUTF8 ("\xe2\x96\xb6"), pb, 10, az::text, Justification::centred, 700);
+        label (g, it.name, { 52, 4, 400, 18 }, 12, az::text, Justification::centredLeft, 600);
+        String sub = it.category;
+        if (it.bars > 0) sub << String::fromUTF8 ("  \xc2\xb7  ") << it.bars << U (" takt");
+        if (it.genre.isNotEmpty()) sub << String::fromUTF8 ("  \xc2\xb7  ") << it.genre;
+        if (r.feel >= 0) sub << String::fromUTF8 ("  \xc2\xb7  ") << (r.feel > 0.55f ? U ("triol his") : U ("to'g'ri his"));
+        sub << String::fromUTF8 ("  \xc2\xb7  ") << (r.cached ? U ("yuklangan") : U ("onlayn"));
+        label (g, sub, { 52, 21, 410, 14 }, 9, az::dim, Justification::centredLeft, 500);
+        // BPM: asl -> joriy
+        if (it.isLoop())
+        {
+            String b = String (roundToInt (it.bpm));
+            const double tgt = eng.curBpm.load();
+            b << String::fromUTF8 (" \xe2\x86\x92 ") << String (tgt, tgt == std::floor (tgt) ? 0 : 1);
+            if (r.mul != 1.0) b << (r.mul > 1 ? String::fromUTF8 ("  (2\xc3\x97)") : String::fromUTF8 ("  (\xc2\xbd)"));
+            label (g, b, { colBpm, 0, 160, (float) h }, 10.5f, az::silver, Justification::centredLeft, 600);
+        }
+        else label (g, "one-shot", { colBpm, 0, 160, (float) h }, 10, az::dim2, Justification::centredLeft, 500);
+        // tonallik
+        if (it.key.isNotEmpty())
+        {
+            int k = -1; bool mi = true; if (eng.synthKey) eng.synthKey (k, mi);
+            const int sh = eng.autoKey.load() ? keyShiftTo (it.key, k, mi) : 0;
+            label (g, sh != 0 ? it.key + String::fromUTF8 (" \xe2\x86\x92 ") + transposeKey (it.key, sh) : it.key, { colKey, 0, 110, (float) h }, 10.5f, az::silver, Justification::centredLeft, 600);
+        }
+        else label (g, String::fromUTF8 ("\xe2\x80\x94"), { colKey, 0, 110, (float) h }, 10.5f, az::dim2, Justification::centredLeft, 500);
+        // moslik
+        auto mb = Rectangle<float> (colMatch, h * 0.5f - 4, 90, 8);
+        g.setColour (Colours::white.withAlpha (0.07f)); g.fillRoundedRectangle (mb, 4);
+        const auto mc = r.score > 0.75f ? az::green : r.score > 0.45f ? az::yellow : az::red;
+        g.setColour (mc.withAlpha (0.85f)); g.fillRoundedRectangle (mb.withWidth (mb.getWidth() * r.score), 4);
+        label (g, String (roundToInt (r.score * 100)) + "%", { colMatch + 96, 0, 40, (float) h }, 10, mc, Justification::centredLeft, 700);
+        // belgilar
+        float bx = (float) w - 12;
+        auto badge = [&] (const String& t, Colour c)
+        {
+            const float bw = 12 + t.length() * 6.2f; bx -= bw;
+            auto rr = Rectangle<float> (bx, h * 0.5f - 9, bw, 18);
+            g.setColour (c.withAlpha (0.18f)); g.fillRoundedRectangle (rr, 4);
+            label (g, t, rr, 8.5f, c, Justification::centred, 800); bx -= 6;
+        };
+        if (it.isFree) badge ("BEPUL", az::green);
+        else if (it.isEarly) badge ("PRO", az::yellow);
+        if (it.isNew) badge ("YANGI", Colour (0xff3ddcc8));
+        if (eng.lanes[0].item.id == it.id || eng.lanes[1].item.id == it.id || eng.lanes[2].item.id == it.id || eng.lanes[3].item.id == it.id) badge ("TREKDA", Colour (0xff8ab4ff));
+    }
+    void listBoxItemClicked (int row, const MouseEvent& e) override
+    {
+        if (! isPositiveAndBelow (row, (int) filtered.size())) return;
+        const auto& it = filtered[(size_t) row].it;
+        if (eng.preview.has && eng.preview.item.id == it.id && e.x < 44) { togglePlay(); return; }
+        if (! (eng.preview.has && eng.preview.item.id == it.id)) { eng.previewPlaying = false; eng.select (it, true); pitchS.setValue (0, dontSendNotification); }
+        azgate::trackT ("loops_select");
+        msg = {};
+        syncControls(); list.repaint();
+    }
+    void listBoxItemDoubleClicked (int row, const MouseEvent&) override
+    {
+        if (! isPositiveAndBelow (row, (int) filtered.size())) return;
+        String err; if (! eng.addSelectedToLane (-1, err)) msg = err;
+        repaint();
+    }
+
+    // ---------------------------------------------------------------- pleyer va treklar
+    Rectangle<float> waveRect() const { return { 232, 566, (float) designW - 248, 92 }; }
+    Rectangle<float> laneRect (int i) const
+    {
+        const float lw = (designW - 248 - 3 * 10) / 4.0f;
+        return { 232 + i * (lw + 10), 726, lw, 160 };
+    }
+    void paintPlayer (Graphics& g)
+    {
+        auto wr = waveRect();
+        g.setColour (Colour (0xff09080b)); g.fillRoundedRectangle (wr, 6);
+        g.setColour (Colours::white.withAlpha (0.07f)); g.drawRoundedRectangle (wr.reduced (0.5f), 6, 1.0f);
+        if (! eng.preview.has) { caps (g, U ("LOOP TANLANG \xe2\x80\x94 RO'YXATDAN BOSING (IKKI MARTA: TREKKA)"), wr, 9.5f, az::dim2, Justification::centred); }
+        else
+        {
+            if (wavePeaks.empty() || waveId != eng.preview.item.id + String (eng.preview.renderedBpm) + String (eng.preview.renderedSemis))
+            {
+                wavePeaks = eng.peaks (eng.preview, 600);
+                waveId = eng.preview.item.id + String (eng.preview.renderedBpm) + String (eng.preview.renderedSemis);
+            }
+            const auto inner = wr.reduced (8, 16);
+            const int n = (int) wavePeaks.size() / 2;
+            const float pos = eng.previewPlaying.load() ? eng.previewPos.load() : -1.0f;
+            for (int i = 0; i < n; ++i)
+            {
+                const float x = inner.getX() + inner.getWidth() * i / (float) jmax (1, n);
+                const float lo = wavePeaks[(size_t) i * 2], hi = wavePeaks[(size_t) i * 2 + 1];
+                const bool played = pos >= 0 && (float) i / n < pos;
+                g.setColour ((played ? Colour (0xff3ddcc8) : Colour (0xff3ddcc8).withAlpha (0.45f)));
+                g.fillRect (x, inner.getCentreY() - hi * inner.getHeight() * 0.5f, jmax (1.0f, inner.getWidth() / n - 0.4f), jmax (1.0f, (hi - lo) * inner.getHeight() * 0.5f));
+            }
+            if (pos >= 0) { g.setColour (Colours::white); g.fillRect (inner.getX() + inner.getWidth() * pos - 1, wr.getY() + 4, 2.0f, wr.getHeight() - 8); }
+            // bars
+            if (eng.preview.beats > 0)
+                for (int b = 1; b < (int) eng.preview.beats; ++b)
+                {
+                    const float x = inner.getX() + inner.getWidth() * b / (float) eng.preview.beats;
+                    g.setColour (Colours::white.withAlpha (b % 4 == 0 ? 0.14f : 0.05f)); g.drawVerticalLine ((int) x, wr.getY() + 2, wr.getY() + 10);
+                }
+            const auto& it = eng.preview.item;
+            String info = it.name;
+            if (it.isLoop()) info << String::fromUTF8 ("  \xc2\xb7  ") << roundToInt (it.bpm) << String::fromUTF8 (" \xe2\x86\x92 ") << String (eng.curBpm.load(), 1) << " BPM";
+            if (const auto k = eng.keyNow (eng.preview); k.isNotEmpty()) info << String::fromUTF8 ("  \xc2\xb7  ") << k;
+            if (eng.preview.clip == nullptr) info << U ("  \xc2\xb7  yuklanmoqda...");
+            else if (eng.preview.busy) info << U ("  \xc2\xb7  tempoga moslanmoqda...");
+            label (g, info, wr.reduced (10, 3).withHeight (14), 9.5f, az::silver, Justification::topLeft, 600);
+        }
+        caps (g, U ("HAJM"), { 560, 670, 40, 26 }, 8, az::dim);
+        caps (g, "PITCH", { 826, 670, 44, 26 }, 8, az::dim);
+        if (msg.isNotEmpty()) label (g, msg, { 232, 702, (float) designW - 248, 18 }, 10.5f, az::yellow, Justification::centredLeft, 600);
+        else caps (g, U ("LOOP TREKLARI \xc2\xb7 BEAT BILAN BIRGA CHALINADI (TEMPO VA TAKT BOSHIGA SINXRON)"), { 232, 704, 700, 14 }, 8.5f);
+    }
+    void paintLanes (Graphics& g)
+    {
+        for (int i = 0; i < Engine::numLanes; ++i)
+        {
+            auto r = laneRect (i); auto& l = eng.lanes[i];
+            const auto col = az::trackColours[(size_t) (i + 3) % 8];
+            g.setColour (Colours::white.withAlpha (l.has ? 0.035f : 0.015f)); g.fillRoundedRectangle (r, 8);
+            g.setColour (col.withAlpha (l.has ? 0.5f : 0.12f)); g.drawRoundedRectangle (r.reduced (0.5f), 8, 1.0f);
+            g.setColour (col.withAlpha (0.85f)); g.fillRoundedRectangle (r.getX() + 8, r.getY() + 10, 4, 16, 2);
+            label (g, "LOOP " + String (i + 1), { r.getX() + 18, r.getY() + 8, 100, 20 }, 9, col, Justification::centredLeft, 800);
+            if (! l.has) { caps (g, U ("BO'SH"), r, 9, az::dim2, Justification::centred); continue; }
+            label (g, l.item.name, { r.getX() + 10, r.getY() + 32, r.getWidth() - 20, 18 }, 11.5f, az::text, Justification::centredLeft, 600);
+            String info;
+            if (l.item.isLoop()) info << roundToInt (l.item.bpm) << String::fromUTF8 (" \xe2\x86\x92 ") << String (eng.curBpm.load(), 1) << " BPM";
+            else info << "one-shot";
+            if (const double m = eng.mulFor (l); l.item.isLoop() && m != 1.0) info << (m > 1 ? String::fromUTF8 ("  2\xc3\x97") : String::fromUTF8 ("  \xc2\xbd"));
+            if (const auto k = eng.keyNow (l); k.isNotEmpty()) info << String::fromUTF8 ("  \xc2\xb7  ") << k;
+            if (l.clip == nullptr) info << U ("  \xc2\xb7  yuklanmoqda...");
+            else if (l.busy) info << U ("  \xc2\xb7  moslanmoqda...");
+            label (g, info, { r.getX() + 10, r.getY() + 50, r.getWidth() - 20, 14 }, 9, az::dim, Justification::centredLeft, 500);
+            // metr
+            auto m = Rectangle<float> (r.getX() + 10, r.getY() + 74, r.getWidth() - 20, 8);
+            g.setColour (Colours::black.withAlpha (0.5f)); g.fillRoundedRectangle (m, 3);
+            const float db = Decibels::gainToDecibels (l.peak.load(), -60.0f);
+            const float f = jlimit (0.0f, 1.0f, (db + 60.0f) / 63.0f);
+            g.setColour (db > -0.3f ? az::red : db > -6.0f ? az::yellow : az::green); g.fillRoundedRectangle (m.withWidth (m.getWidth() * f), 3);
+            // pitch
+            label (g, (l.semis > 0 ? "+" : "") + String (l.semis) + " st", { r.getRight() - 56, r.getBottom() - 32, 26, 20 }, 9, az::silver, Justification::centred, 700);
+            caps (g, U ("HAJM"), { r.getX() + 10, r.getBottom() - 50, 60, 12 }, 7.5f, az::dim2);
+        }
+    }
+    void timerCallback() override
+    {
+        const auto ctx = context();
+        const double sig = ctx.bpm * 1000 + (ctx.triplet ? 1 : 0) + ctx.styleName.hashCode() % 997 + (ctx.synthKey + 1) * 7;
+        if (std::abs (sig - lastCtx) > 0.5) { meterBox.setSelectedId ((int) plugin.state.getProperty ("meter", 0) + 1, dontSendNotification); refreshList(); }
+        if (playB.getButtonText().startsWith (String::fromUTF8 ("\xe2\x96\xa0")) != eng.previewPlaying.load()) syncControls();
+        repaint (waveRect().toNearestInt().expanded (2));
+        for (int i = 0; i < Engine::numLanes; ++i) repaint (laneRect (i).toNearestInt());
+        repaint (0, 0, designW, 50);
+    }
+    void showStyleMenu()
+    {
+        PopupMenu m; std::map<String, PopupMenu> cats; StringArray order;
+        const auto ctx = context();
+        for (int i = 0; i < az::beat::numStyles; ++i)
+        {
+            const String c (U (az::beat::styles[i].cat));
+            if (! order.contains (c)) order.add (c);
+            cats[c].addItem (i + 1, String (az::beat::styles[i].name) + (azgate::styleAllowed (i) ? "" : "  [PRO]") + "   (" + az::beat::meters[az::beat::styles[i].meter].name + String::fromUTF8 (" \xc2\xb7 ") + String (az::beat::styles[i].bpm) + " BPM)");
+        }
+        for (auto& c : order) m.addSubMenu (c, cats[c]);
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (&styleB), [this] (int r)
+        {
+            if (r <= 0) return;
+            const int i = r - 1;
+            if (! azgate::styleAllowed (i)) { azgate::allow ("style"); return; }
+            azgate::track ("style");
+            plugin.edit.getUndoManager().beginNewTransaction ("AZ BEAT ritm");
+            plugin.applyStyle (i, plugin.um());
+            if (onBeatChanged) onBeatChanged();
+            syncControls(); refreshList();
+        });
+    }
+
+    // DAW'ga sudrash belgisi
+    struct DragChip : public Component, public SettableTooltipClient
+    {
+        std::function<File (String&)> make; std::function<void (const String&)> onMsg;
+        DragChip() { setTooltip (U ("Loopni joriy tempo va tonallikda WAV qilib DAW trekiga sudrang")); setMouseCursor (MouseCursor::DraggingHandCursor); }
+        void paint (Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (1);
+            g.setColour (Colour (0xffff9a4a).withAlpha (0.18f)); g.fillRoundedRectangle (r, 6);
+            g.setColour (Colour (0xffff9a4a).withAlpha (0.7f)); g.drawRoundedRectangle (r, 6, 1.0f);
+            label (g, U ("\xe2\x87\xa9  DAW'ga sudrash"), r.withTrimmedBottom (14), 11, Colour (0xffffc08a), Justification::centred, 700);
+            caps (g, U ("trekka tashlang"), r.withTrimmedTop (20), 7.5f, az::dim, Justification::centred);
+        }
+        void mouseDrag (const MouseEvent& e) override
+        {
+            if (dragging || e.getDistanceFromDragStart() < 6 || ! make) return;
+            String err; auto f = make (err);
+            if (! f.existsAsFile()) { if (onMsg) onMsg (err); return; }
+            dragging = true;
+            DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this, [this] { dragging = false; });
+        }
+        void mouseUp (const MouseEvent&) override { dragging = false; }
+        bool dragging = false;
+    };
+
+    struct LaneCtl { TextButton m, s, x, dn, up; Slider g; };
+
+    Engine& eng;
+    az::AzBeatPlugin& plugin;
+    TextEditor search;
+    TextButton refreshB, styleB, matchB, halfB, keyB, syncB, freeB, playB, addB;
+    ComboBox meterBox, genreBox;
+    ListBox list;
+    Slider volS, pitchS;
+    DragChip dragChip;
+    LaneCtl lane[Engine::numLanes];
+    String msg, waveId;
+    std::vector<float> wavePeaks;
+    double lastCtx = 0;
+};
+} // namespace azloops

@@ -4,7 +4,7 @@
 #  JUCE: -DJUCE_DIR=<yo'l> yoki ./JUCE papkasi (CI avtomatik yuklaydi)
 # =============================================================================
 cmake_minimum_required(VERSION 3.22)
-project(AZBEAT VERSION 1.7.0)
+project(AZBEAT VERSION 1.8.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,6 +55,9 @@ juce_add_binary_data(AZBEATKeyData HEADER_NAME AzKeyData.h NAMESPACE AZBEATKey S
 
 target_sources(AZBEAT PRIVATE Source/PluginProcessor.cpp)
 target_include_directories(AZBEAT PRIVATE Source ${AZMUS_ROOT}/Source)
+target_include_directories(AZBEAT SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/signalsmith-stretch/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/signalsmith-linear/include)
 
 target_compile_definitions(AZBEAT PUBLIC
     AZ_BEAT_PLUGIN=1

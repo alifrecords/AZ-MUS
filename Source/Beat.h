@@ -1662,6 +1662,10 @@ private:
 class BeatEditor : public te::Plugin::EditorComponent, private juce::Timer, public juce::FileDragAndDropTarget, public juce::DragAndDropTarget, public FrameHeaderProvider
 {
 public:
+    // MASTER kanal insert (AZ BEAT plaginida: AZ-4000 mastering limiter)
+    std::function<void()> onMasterInsert;
+    std::function<bool()> masterInsertOn;
+    std::function<float()> finalPeak;      // plagin chiqishi (SYNTH, DJ, LOOPS bilan) — me'yordan oshish ogohlantirishi
     // AZ SYNTH oynasi ostida ko'rsatiladigan mikser bo'limi (tuval koordinatalari)
     juce::Rectangle<int> mixerBounds() const { return secs.size() > (int) secMix ? secs[secMix]->getBounds() : juce::Rectangle<int>(); }
     explicit BeatEditor (AzBeatPlugin& p) : plugin (p)
@@ -1920,6 +1924,10 @@ public:
         return { 16 + col * (sz + g), 64 + row * (sz + g), sz, sz };
     }
     juce::Rectangle<float> gridArea() const { return { 340, 100, (float) getWidth() - 356, beat::numPads * rowH }; }
+    // pad ichidagi M / S tugmalari (o'ng yuqori burchak ostida)
+    juce::Rectangle<float> padMS (int i, int which) const { auto r = padRect (i); return { r.getRight() - 31 + which * 15.0f, r.getY() + 21, 13, 12 }; }
+    // sekvenser qatori nomi yonidagi M / S
+    juce::Rectangle<float> rowMS (int p, int which) const { auto ga = gridArea(); return { ga.getX() + 106 - 29 + which * 14.0f, ga.getY() + p * rowH + 2, 12, rowH - 6 }; }
     juce::Rectangle<float> laneArea() const { return gridArea().withTrimmedLeft (110); }
     juce::Rectangle<float> cell (int p, int s) const
     {
@@ -2038,8 +2046,15 @@ private:
             label (g, String (i + 1), r.reduced (8, 6).withHeight (12), 9, dim, Justification::topLeft, 700);
             label (g, MidiMessage::getMidiNoteName (beat::firstNote + i, true, true, 3), r.reduced (8, 6).withHeight (12), 8.5f, dim2, Justification::topRight, 500);
             label (g, has ? v["name"].toString() : U ("bo'sh"), r.reduced (6, 0).withTrimmedTop (r.getHeight() - 26).withHeight (18), 9.5f, has ? text : dim2, Justification::centredLeft, 600);
-            if ((bool) v["mute"]) label (g, "M", r.reduced (8, 22).withHeight (12), 9, yellow, Justification::topLeft, 800);
-            if ((bool) v["solo"]) label (g, "S", r.reduced (20, 22).withHeight (12), 9, green, Justification::topLeft, 800);
+            {   // M / S — padning o'zida bosib o'chirish / yakkalash
+                const bool mu = v["mute"], so = v["solo"];
+                auto mr = padMS (i, 0), sr = padMS (i, 1);
+                g.setColour (mu ? yellow.withAlpha (0.85f) : Colours::black.withAlpha (0.35f)); g.fillRoundedRectangle (mr, 3);
+                g.setColour (so ? green.withAlpha (0.85f) : Colours::black.withAlpha (0.35f)); g.fillRoundedRectangle (sr, 3);
+                label (g, "M", mr, 8, mu ? Colours::black : dim, Justification::centred, 800);
+                label (g, "S", sr, 8, so ? Colours::black : dim, Justification::centred, 800);
+                if (mu) { g.setColour (Colours::black.withAlpha (0.35f)); g.fillRoundedRectangle (r.reduced (1).withTrimmedTop (38), 9); }
+            }
             if ((int) v["choke"] > 0) label (g, "CH" + String ((int) v["choke"]), r.reduced (8, 6).withTrimmedTop (r.getHeight() - 40).withHeight (12), 8.5f, blue, Justification::centredRight, 700);
             if (! azgate::padAllowed (i))
             {   // DEMO: pad 9-20 yopiq
@@ -2060,9 +2075,17 @@ private:
             auto v = plugin.pad (p);
             auto row = Rectangle<float> (ga.getX(), ga.getY() + p * rowH, 106, rowH - 2);
             g.setColour (p == sel ? beatColour (p).withAlpha (0.25f) : Colours::white.withAlpha (0.03f)); g.fillRoundedRectangle (row, 4);
-            label (g, String (p + 1) + "  " + (v["name"].toString().isEmpty() ? String::fromUTF8 ("\xe2\x80\x94") : v["name"].toString()), row.reduced (6, 0), 8.5f, (bool) v["mute"] ? dim2 : text, Justification::centredLeft, 500);
-            if (const int bus = (int) v.getProperty ("bus", 0); bus > 0) label (g, "B" + String (bus), row.reduced (4, 0), 7.5f, Colour (0xff4ad6ff), Justification::centredRight, 700);
-            if (! azgate::padAllowed (p)) label (g, "PRO", row.reduced (4, 0), 7.5f, yellow, Justification::centredRight, 800);
+            label (g, String (p + 1) + "  " + (v["name"].toString().isEmpty() ? String::fromUTF8 ("\xe2\x80\x94") : v["name"].toString()), row.reduced (6, 0).withTrimmedRight (30), 8.5f, (bool) v["mute"] ? dim2 : text, Justification::centredLeft, 500);
+            if (const int bus = (int) v.getProperty ("bus", 0); bus > 0) label (g, "B" + String (bus), row.reduced (4, 0).withTrimmedRight (28), 7.5f, Colour (0xff4ad6ff), Justification::centredRight, 700);
+            {
+                const bool mu = v["mute"], so = v["solo"];
+                auto mr = rowMS (p, 0), sr = rowMS (p, 1);
+                g.setColour (mu ? yellow.withAlpha (0.85f) : Colours::white.withAlpha (0.06f)); g.fillRoundedRectangle (mr, 2);
+                g.setColour (so ? green.withAlpha (0.85f) : Colours::white.withAlpha (0.06f)); g.fillRoundedRectangle (sr, 2);
+                label (g, "M", mr, 7, mu ? Colours::black : dim2, Justification::centred, 800);
+                label (g, "S", sr, 7, so ? Colours::black : dim2, Justification::centred, 800);
+            }
+            if (! azgate::padAllowed (p)) label (g, "PRO", row.reduced (4, 0).withTrimmedRight (28), 7.5f, yellow, Justification::centredRight, 800);
             if (lane >= 0) continue;
             auto st = AzBeatPlugin::intList (v["steps"], 0), ra = AzBeatPlugin::intList (v["ratchet"], 1);
             for (int s = 0; s < L; ++s)
@@ -2199,10 +2222,24 @@ private:
             const auto k = (size_t) ((w - 1 - i) & (AzBeatPlugin::scopeN - 1));
             pk = jmax (pk, std::abs (plugin.scopeL[k].load (std::memory_order_relaxed)), std::abs (plugin.scopeR[k].load (std::memory_order_relaxed)));
         }
+        // me'yordan oshdi (0 dBFS ga yetdi yoki master metr qizilda): qizil ogohlantirish 1.5 soniya ushlanadi
+        {
+            float mp = 0; for (auto& b : plugin.busPeak) mp = jmax (mp, b.load());
+            if (finalPeak) mp = jmax (mp, finalPeak());
+            if (pk >= 0.989f || mp >= 0.989f) clipUntil = Time::getMillisecondCounter() + 1500;
+        }
+        const bool clipping = Time::getMillisecondCounter() < clipUntil;
         scopeGain = jmax (1.0f, scopeGain * 0.9f + 0.1f * (0.9f / pk));      // avtomatik masshtab (jimlikda shovqin kattalashmaydi)
         scopeGain = jmin (scopeGain, 40.0f);
         const float sk = rad * 0.7071f * jmin (scopeGain, 1.0f / pk);
-        const auto col = Colour (0xff4ad6ff);
+        const auto col = clipping ? red : Colour (0xff4ad6ff);
+        if (clipping)
+        {
+            g.setColour (red.withAlpha (0.16f)); g.fillRoundedRectangle (sc, 6);
+            g.setColour (red); g.drawRoundedRectangle (ir.reduced (0.5f), 7, 1.6f);
+            g.setColour (red.withAlpha (0.85f)); g.fillRoundedRectangle (sc.getX() + 4, sc.getBottom() - 15, sc.getWidth() - 8, 11, 3);
+            label (g, U ("ME'YORDAN OSHDI"), { sc.getX() + 4, sc.getBottom() - 15, sc.getWidth() - 8, 11 }, 7, Colours::white, Justification::centred, 800);
+        }
         for (int i = 0; i < N; ++i)
         {
             const auto k = (size_t) ((w - 1 - i) & (AzBeatPlugin::scopeN - 1));
@@ -2325,6 +2362,15 @@ private:
                 auto o = stripOut (k);
                 g.setColour (bus > 0 ? Colour (0xff4ad6ff).withAlpha (0.22f) : Colours::white.withAlpha (0.05f)); g.fillRoundedRectangle (o, 3);
                 label (g, bus > 0 ? "B" + String (bus) : String ("MST"), o, 7.5f, bus > 0 ? Colour (0xff4ad6ff) : dim, Justification::centred, 700);
+            }
+            else if (k == numStrips - 1 && onMasterInsert)
+            {   // MASTER insert: AZ-4000
+                const bool on = masterInsertOn && masterInsertOn();
+                auto ir = stripM (k).withWidth (r.getWidth() - 4).withHeight (33.0f);
+                g.setColour (on ? Colour (0xff4ad6ff).withAlpha (0.28f) : Colours::white.withAlpha (0.06f)); g.fillRoundedRectangle (ir, 3);
+                g.setColour (Colour (0xff4ad6ff).withAlpha (on ? 0.9f : 0.35f)); g.drawRoundedRectangle (ir.reduced (0.5f), 3, 1.0f);
+                label (g, "AZ-4000", ir.withHeight (17), 7.5f, on ? Colours::white : dim, Justification::centred, 800);
+                label (g, on ? "ON" : "OFF", ir.withTrimmedTop (16), 7, on ? green : dim2, Justification::centred, 800);
             }
             else if (k < beat::numPads + 4)
             {
@@ -2627,6 +2673,15 @@ public:
     void mouseDown (const juce::MouseEvent& e) override
     {
         dragMode = 0;
+        for (int p = 0; p < beat::numPads; ++p)
+            for (int w = 0; w < 2; ++w)
+                if (padMS (p, w).expanded (2).contains (e.position) || rowMS (p, w).contains (e.position))
+                {
+                    azgate::track ("mute_solo");
+                    auto v = plugin.pad (p); const char* k = w == 0 ? "mute" : "solo";
+                    v.setProperty (k, ! (bool) v[k], plugin.um());
+                    sel = p; refresh(); return;
+                }
         if (const int p = padAt (e.position); p >= 0)
         {
             sel = p; refresh();
@@ -2672,6 +2727,7 @@ public:
         for (int k = 0; k < numStrips; ++k)
         {
             if (! stripRect (k).contains (e.position)) continue;
+            if (k == numStrips - 1 && onMasterInsert && stripM (k).withWidth (stripRect (k).getWidth() - 4).withHeight (33.0f).contains (e.position)) { azgate::track ("az4000_open"); onMasterInsert(); return; }
             if (k >= beat::numPads) return;
             auto v = plugin.pad (k);
             if (sel != k) { sel = k; refresh(); }
@@ -3051,6 +3107,7 @@ private:
     WSlider padF[beat::numPads];
     WSlider widthK; juce::TextButton bassMonoB, lupaB;
     float scopeGain = 1.0f;
+    juce::uint32 clipUntil = 0;
 
     // ================================================================ bo'limlar: yig'ish / ochish va "Lupa" (sichqoncha bilan yaqinlashtirish)
     // Bo'lim — tuvalning bir qismi: ichidagi boshqaruvlar va chizma tabiiy (to'liq ochiq) koordinatalarda qoladi,

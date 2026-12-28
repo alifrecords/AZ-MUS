@@ -266,6 +266,30 @@ public:
         pool.addJob ([this] { doOnline(); busy = false; juce::MessageManager::callAsync ([w = juce::WeakReference<AzService> (this)] { if (auto* s = w.get()) s->afterOnline(); }); });
     }
 
+    // ---- AZ-LOOPS: DEMO rejimida ishlatilgan looplar (AZ BEATS "Bepul" tarifi qoidasi: N tagacha, "Bepul" looplar cheksiz)
+    juce::StringArray loopsUsed() const
+    {
+        juce::StringArray best;
+        for (auto* p : { props.get(), mirror.get() })
+        {
+            auto v = p->getValue ("loopsUsed"), s = p->getValue ("loopsUsed_s");
+            if (v.isEmpty() && s.isEmpty()) continue;
+            if (azsvc::seal ("loopsUsed=" + v) != s) { loopsLocked = true; continue; }   // qo'lda tahrirlangan
+            juce::StringArray a; a.addTokens (v, ",", ""); a.removeEmptyStrings();
+            if (a.size() > best.size()) best = a;
+        }
+        return best;
+    }
+    bool loopsCounterLocked() const { loopsUsed(); return loopsLocked; }
+    bool registerLoopUse (const juce::String& id, int limit)
+    {
+        auto a = loopsUsed();
+        if (a.contains (id)) return true;
+        if (loopsLocked || a.size() >= limit) return false;
+        a.add (id); writeSealed ("loopsUsed", a.joinIntoString (","));
+        return true;
+    }
+
     void addListener (Listener* l)    { listeners.addIfNotAlreadyThere (l); }
     void removeListener (Listener* l) { listeners.removeFirstMatchingValue (l); }
 
@@ -504,6 +528,7 @@ private:
 
     std::unique_ptr<juce::PropertiesFile> props, mirror;
     juce::BigInteger pubE, pubN;
+    mutable bool loopsLocked = false;
     juce::CriticalSection lock;
     juce::StringArray revoked;
     juce::String status;

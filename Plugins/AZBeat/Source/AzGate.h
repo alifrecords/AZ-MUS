@@ -56,7 +56,8 @@ inline juce::String featureTitle (const juce::String& f)
         { "slots", "Pattern slotlari 3\xe2\x80\x93" "12" }, { "synth_layers", "AZ SYNTH: Lead, Pluck, Arp, Keys" },
         { "synth_variants", "AZ SYNTH: cheksiz variantlar" }, { "synth_midi", "AZ SYNTH: MIDI \xe2\x86\x92 DAW" },
         { "synth_tracks", "AZ SYNTH: yangi treklar (16 tagacha)" }, { "synth_sample", "AZ SYNTH: o'z audio sample'laringiz" },
-        { "synth_vst", "AZ SYNTH: VST instrumentlar (Nexus, Spire, Serum...)" }, { "synth_fx", "AZ SYNTH: Effect (Reverb, Delay, Chorus, Doubler...)" } };
+        { "synth_vst", "AZ SYNTH: VST instrumentlar (Nexus, Spire, Serum...)" }, { "synth_fx", "AZ SYNTH: Effect (Reverb, Delay, Chorus, Doubler...)" },
+        { "loops_all", "AZ-LOOPS: butun loop kutubxonasi cheksiz" }, { "loops_early", "AZ-LOOPS: yangi looplar (birinchi 3 kun)" } };
     if (auto it = m.find (f); it != m.end()) return juce::String::fromUTF8 (it->second);
     return f;
 }
