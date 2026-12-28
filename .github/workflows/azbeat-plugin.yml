@@ -107,7 +107,8 @@ jobs:
 
   release:
     needs: [ windows, macos ]
-    if: always() && needs.windows.result == 'success' && needs.macos.result == 'success'
+    # macOS runner navbatda qolib ketsa ham Windows reliz chiqadi; macOS arxivi keyingi muvaffaqiyatli yig'ishda qo'shiladi
+    if: always() && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
