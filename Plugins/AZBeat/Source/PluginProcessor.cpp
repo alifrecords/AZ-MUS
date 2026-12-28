@@ -18,6 +18,7 @@
 #include "Beat.h"
 #include "AzAccount.h"
 #include "AzDJUI.h"
+#include "AzTransport.h"
 
 namespace azplug
 {
@@ -87,16 +88,25 @@ public:
         hostIsPlaying = hostPlaying;
         if (hostPlaying) { edit.transport.internalPlay = false; }
         const bool internal = ! hostPlaying && edit.transport.internalPlay.load();
-        if (internal && ! wasInternal) internalPpq = 0;
+        if (internal && ! wasInternal) internalPpq = juce::jmax (0.0, resumePpq.load());   // transport: to'xtagan joydan davom
+        if (seekReq.exchange (false)) { internalPpq = seekTo.load(); resumePpq = internalPpq; }
         wasInternal = internal; wasHostPlaying = hostPlaying;
         const bool playing = hostPlaying || internal;
         double blockPpq = hostPlaying ? (hasPpq ? ppq : internalPpq) : internalPpq;
 
         // ---- bo'laklab render (katta host bloklari uchun ham xavfsiz)
         for (int c = 0; c < buffer.getNumChannels(); ++c) buffer.clear (c, 0, total);
-        for (int pos0 = 0; pos0 < total; pos0 += maxChunk)
+        const bool cyc = internal && cycleOn.load() && cycleR.load() > cycleL.load() + 0.5;
+        const double cL = cycleL.load(), cR = cycleR.load();
+        if (cyc && (blockPpq >= cR || blockPpq < cL - 1e-9)) blockPpq = cL;
+        for (int pos0 = 0; pos0 < total;)
         {
-            const int n = juce::jmin (maxChunk, total - pos0);
+            int n = juce::jmin (maxChunk, total - pos0);
+            if (cyc)
+            {   // cycle: R lokatorga yetganda blok bo'linadi va L ga qaytadi
+                const double toR = (cR - blockPpq) * 60.0 / bpm * sampleRate;
+                if (toR >= 1.0 && toR < n) n = juce::jmax (1, (int) std::ceil (toR));
+            }
             midi.clear();
             for (const auto meta : midiIn)
             {
@@ -126,9 +136,39 @@ public:
             if (! dj.neutral()) dj.process (tmp, n, bpm, blockPpq, playing);   // AZ DJ mikseri (BEAT — uning bir kanali)
             if (buffer.getNumChannels() >= 2) { buffer.copyFrom (0, pos0, tmp, 0, 0, n); buffer.copyFrom (1, pos0, tmp, 1, 0, n); }
             else if (buffer.getNumChannels() == 1) { buffer.copyFromWithRamp (0, pos0, tmp.getReadPointer (0), n, 0.5f, 0.5f); buffer.addFrom (0, pos0, tmp, 1, 0, n, 0.5f); }
+            // metronom (klik): har zarbda, takt boshida baland
+            if (playing && clickOn.load())
+            {
+                const double b0 = blockPpq, b1 = b0 + n / sampleRate * bpm / 60.0;
+                for (double k = std::ceil (b0 - 1e-9); k < b1; k += 1.0)
+                {
+                    const int off = juce::jlimit (0, n - 1, (int) ((k - b0) * 60.0 / bpm * sampleRate));
+                    const bool accent = std::fmod (k + 1e-6, juce::jmax (1.0, clickBpb.load())) < 1e-3;
+                    clickPos = -off; clickInc = juce::MathConstants<double>::twoPi * (accent ? 2000.0 : 1350.0) / sampleRate; clickAmp = accent ? 0.5f : 0.32f;
+                }
+            }
+            if (clickPos < (int) (sampleRate * 0.04))
+            {
+                auto* L = buffer.getWritePointer (0, pos0); auto* R = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1, pos0) : nullptr;
+                const double len = sampleRate * 0.04;
+                for (int i = 0; i < n; ++i, ++clickPos)
+                {
+                    if (clickPos < 0) continue;
+                    if (clickPos >= len) break;
+                    const float v = clickAmp * (float) std::exp (-clickPos / (len * 0.18)) * (float) std::sin (clickInc * clickPos);
+                    L[i] += v; if (R) R[i] += v;
+                }
+            }
+            {
+                float pk = 0; for (int c = 0; c < juce::jmin (2, buffer.getNumChannels()); ++c) pk = juce::jmax (pk, buffer.getMagnitude (c, pos0, n));
+                outPeak = juce::jmax (pk, outPeak.load() * 0.85f);
+            }
             blockPpq += n / sampleRate * bpm / 60.0;
+            if (cyc && blockPpq >= cR - 1e-9) blockPpq = cL + (blockPpq - cR);
+            pos0 += n;
         }
         if (internal) internalPpq = blockPpq;
+        uiPpq = blockPpq;
         // BEAT SYNC: AZ BEAT tempi va zarbi master dekaga ergashadi (DAW chalayotganda — DAW ustun)
         if (! hostPlaying)
         {
@@ -151,6 +191,8 @@ public:
         auto st = plugin->state.createCopy();
         plugin->writeHostStates (st);   // trekdagi VST instrumentlar holati
         st.setProperty ("uiScale", uiScale, nullptr);
+        st.setProperty ("tbX", tbX, nullptr); st.setProperty ("tbY", tbY, nullptr); st.setProperty ("tbOpen", tbOpen, nullptr);
+        st.setProperty ("cycOn", cycleOn.load(), nullptr); st.setProperty ("cycL", cycleL.load(), nullptr); st.setProperty ("cycR", cycleR.load(), nullptr); st.setProperty ("clickOn", clickOn.load(), nullptr);
         st.setProperty ("uiW", uiW, nullptr); st.setProperty ("uiH", uiH, nullptr); st.setProperty ("uiFit", uiFit, nullptr);
         if (dj.everUsed.load() || djCrate.isValid())
         {
@@ -169,6 +211,9 @@ public:
             v.removeProperty ("uiScale", nullptr);
             uiW = juce::jlimit (640, 4000, (int) v.getProperty ("uiW", uiW)); uiH = juce::jlimit (400, 3000, (int) v.getProperty ("uiH", uiH));
             uiFit = (bool) v.getProperty ("uiFit", uiFit);
+            tbX = (float) (double) v.getProperty ("tbX", tbX); tbY = (float) (double) v.getProperty ("tbY", tbY); tbOpen = (bool) v.getProperty ("tbOpen", tbOpen);
+            cycleOn = (bool) v.getProperty ("cycOn", false); cycleL = (double) v.getProperty ("cycL", 0.0); cycleR = (double) v.getProperty ("cycR", 16.0); clickOn = (bool) v.getProperty ("clickOn", false);
+            for (auto k : { "tbX", "tbY", "tbOpen", "cycOn", "cycL", "cycR", "clickOn" }) v.removeProperty (k, nullptr);
             for (auto k : { "uiW", "uiH", "uiFit" }) v.removeProperty (k, nullptr);
             auto djState = v.getChildWithName ("AZDJ"); auto crate = v.getChildWithName ("CRATE");
             if (djState.isValid()) v.removeChild (djState, nullptr);
@@ -222,6 +267,14 @@ public:
 
 private:
     static constexpr int maxChunk = 2048;
+public:
+    // ---- transport (telefon paneli): cycle, metronom, pozitsiya
+    std::atomic<bool> cycleOn { false }, clickOn { false }, seekReq { false };
+    std::atomic<double> cycleL { 0.0 }, cycleR { 16.0 }, resumePpq { 0.0 }, seekTo { 0.0 }, uiPpq { 0.0 }, clickBpb { 4.0 };
+    std::atomic<float> outPeak { 0.0f };
+    float tbX = -1, tbY = -1; bool tbOpen = true;   // panel joyi (telefon)
+private:
+    int clickPos = 1 << 30; double clickInc = 0; float clickAmp = 0;
     double sampleRate = 48000, internalPpq = 0;
     bool wasHostPlaying = false, wasInternal = false;
     te::MidiMessageArray midi;
@@ -336,6 +389,9 @@ public:
        #if ! AZ_MOBILE
         setSize (proc.uiW, proc.uiH);   // Kontakt Player hajmida ochiladi; AZ BEAT ichida pastga aylantiriladi
        #endif
+       #if AZ_MOBILE
+        setupTransport();
+       #endif
         applySize();
         ready = true;
         lastVersion = proc.stateVersion.load();
@@ -399,6 +455,9 @@ public:
         if (ready) { proc.uiW = getWidth(); proc.uiH = getHeight(); proc.uiScale = scale; proc.uiFit = autoFit; }
        #endif
         if (account) account->setBounds (getLocalBounds());
+       #if AZ_MOBILE
+        layoutTransport();
+       #endif
     }
 
 private:
@@ -543,6 +602,9 @@ private:
     void applySize() { resized(); }
     void timerCallback() override
     {
+       #if AZ_MOBILE
+        proc.clickBpb = beatsPerBar();
+       #endif
         if (const int v = proc.stateVersion.load(); v != lastVersion) { lastVersion = v; buildContent(); if (djView) djView->refreshAll(); showTab (currentTab()); }   // DAW loyihasi yuklandi
         repaint (statusR);
         if (toastL.isVisible() && juce::Time::getMillisecondCounter() > toastUntil) toastL.setVisible (false);
@@ -561,6 +623,95 @@ private:
 
     AzBeatProcessor& proc;
     az::LookAndFeel lnf;
+   #if AZ_MOBILE
+    // ---------------------------------------------------------------- telefon: ko'chma transport paneli (BEAT / SYNTH / DJ — hammasiga)
+    TransportHost tpHost;
+    std::unique_ptr<TransportBar> tpBar;
+    double beatsPerBar()
+    {
+        const auto& me = beat::meters[juce::jlimit (0, beat::numMeters - 1, (int) proc.plugin->state.getProperty ("meter", 0))];
+        return me.steps * (me.rate == 4 ? 1.0 / 3.0 : me.rate == 3 ? 1.0 / 6.0 : 0.25);
+    }
+    bool playingNow() const { return proc.edit.transport.internalPlay.load() || proc.hostIsPlaying.load(); }
+    void setupTransport()
+    {
+        auto& h = tpHost;
+        h.isPlaying = [this] { return playingNow(); };
+        h.setPlaying = [this] (bool b)
+        {
+            if (! b && proc.edit.transport.internalPlay.load()) proc.resumePpq = proc.uiPpq.load();   // to'xtagan joy saqlanadi
+            proc.edit.transport.internalPlay = b;
+        };
+        h.isRecording = [this] { return proc.plugin->recArm.load(); };
+        h.setRecording = [this] (bool b) { proc.plugin->recArm = b; if (content) content->refresh(); };
+        h.isCycle = [this] { return proc.cycleOn.load(); };
+        h.setCycle = [this] (bool b) { proc.cycleOn = b; };
+        h.isClick = [this] { return proc.clickOn.load(); };
+        h.setClick = [this] (bool b) { proc.clickOn = b; };
+        h.isAQ = [this] { return (bool) proc.plugin->synthTree()["autoQ"]; };
+        h.setAQ = [this] (bool b)
+        {   // AQ: AZ SYNTH notalari (Avto-Q) va AZ DJ QUANTIZE birga
+            proc.plugin->synthTree().setProperty ("autoQ", b, nullptr);
+            proc.dj.quantizeOn = b;
+            if (synthView) synthView->refreshAll();
+            if (djView) djView->refreshAll();
+        };
+        h.isSync = [this] { return proc.dj.beatSync.load(); };
+        h.setSync = [this] (bool b) { proc.dj.beatSync = b; proc.dj.everUsed = true; if (djView) djView->refreshAll(); };
+        h.positionBeats = [this] { return playingNow() ? proc.uiPpq.load() : proc.resumePpq.load(); };
+        h.leftBeats = [this] { return proc.cycleL.load(); };
+        h.rightBeats = [this] { return proc.cycleR.load(); };
+        h.setLeft = [this] (double v) { proc.cycleL = v; };
+        h.setRight = [this] (double v) { proc.cycleR = v; };
+        h.seekBeats = [this] (double v)
+        {
+            v = juce::jmax (0.0, v);
+            proc.resumePpq = v;
+            if (proc.edit.transport.internalPlay.load()) { proc.seekTo = v; proc.seekReq = true; }
+            else proc.uiPpq = v;
+        };
+        h.bpm = [this] { return proc.edit.tempoSequence.tempo.getBpm(); };
+        h.setBpm = [this] (double v) { proc.dj.beatSync = false; proc.edit.tempoSequence.tempo.bpm = juce::jlimit (30.0, 300.0, v); repaint (statusR); };
+        h.beatsPerBar = [this] { return beatsPerBar(); };
+        h.outPeak = [this] { return proc.outPeak.load(); };
+        h.meterName = [this]
+        {
+            const int m = juce::jlimit (0, beat::numMeters - 1, (int) proc.plugin->state.getProperty ("meter", 0));
+            return juce::String (beat::meters[m].name).upToFirstOccurrenceOf (" ", false, false);
+        };
+        h.meterMenu = [this] (juce::Component* target)
+        {
+            juce::PopupMenu m;
+            const int cur = (int) proc.plugin->state.getProperty ("meter", 0);
+            for (int i = 0; i < beat::numMeters; ++i) m.addItem (i + 1, beat::meters[i].name, true, i == cur);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [this] (int r)
+            {
+                if (r <= 0) return;
+                proc.plugin->setMeter (r - 1, proc.plugin->bars(), proc.plugin->um());
+                azgate::track ("tp_meter");
+                if (content) content->refresh();
+                if (synthView) synthView->refreshAll();
+            });
+        };
+        h.moved = [this] (juce::Point<float> p, bool open) { proc.tbX = p.x; proc.tbY = p.y; proc.tbOpen = open; };
+        tpBar = std::make_unique<TransportBar> (h);
+        addAndMakeVisible (*tpBar);
+        tpBar->setAlwaysOnTop (true);
+        if (! proc.tbOpen) tpBar->setOpen (false);
+    }
+    void layoutTransport()
+    {
+        if (tpBar == nullptr) return;
+        auto& b = *tpBar;
+        b.scale = (float) juce::jmin (1.0, (getWidth() - 8.0) / TransportBar::W);
+        const float w = TransportBar::W * b.scale, h = TransportBar::H * b.scale;
+        if (proc.tbX < 0 || proc.tbY < 0) { proc.tbX = ((float) getWidth() - w) * 0.5f; proc.tbY = (float) getHeight() - h - 30; }   // boshida: pastda, o'rtada
+        b.pos = { juce::jlimit (-w * 0.6f, (float) getWidth() - 40.0f, proc.tbX), juce::jlimit ((float) barH, juce::jmax ((float) barH, (float) getHeight() - h), proc.tbY) };
+        b.setBounds (0, 0, TransportBar::W, TransportBar::H);
+        b.applyTransform();
+        b.toFront (false);
+    }
+   #endif
     juce::Viewport view;
     Stage stageComp, mixHolder;   // mixHolder — SYNTH ostidagi mikser (AZ BEAT oynasining mikser qismi ko'rinadi)
     bool autoFit = true, ready = false;
