@@ -1178,7 +1178,7 @@ inline int runSelfTest (const juce::StringArray& args)
             }
             az::hub::playlistBase() = oldBase;
             // haqiqiy mp3 (mavjud bo'lsa) WAV'ga o'giriladi
-            const juce::File mp3dir ("/home/claude/alifrecords/az-playlist/music");
+            const juce::File mp3dir (juce::SystemStats::getEnvironmentVariable ("AZ_TEST_MP3_DIR", {}));
             if (mp3dir.isDirectory())
                 if (auto mp3s = mp3dir.findChildFiles (juce::File::findFiles, false, "*.mp3"); ! mp3s.isEmpty())
                 {
