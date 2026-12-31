@@ -844,6 +844,7 @@ public:
     // trek notalari: o'z roli bo'yicha yoki ARP bankidagi usul bilan
     void writeTrackNotes (int l, const synth::GenParams& base, bool sameSeed)
     {
+        if (const auto ub = synthLayer (l)["userBank"].toString(); ub.isNotEmpty() && applyUserBank (l, ub)) return;   // foydalanuvchi banki: tonallik / taktga moslab qayta yoziladi
         const int r = synthRole (l), arp = synthArp (l);
         if (r < 0 && arp == 0) return;   // qo'lda chiziladigan trek — tegilmaydi
         auto g2 = base; if (! sameSeed) g2.seed = base.seed * 31 + l * 7;
@@ -900,6 +901,82 @@ public:
         if ((bool) t.getProperty ("beatFollow", true))
             if (const int st = beatStyleForGenre (g); st >= 0 && azgate::styleAllowed (st)) applyStyle (st, um());
         synthGenerate (false);
+    }
+    // MIDI manba: trek boshqa trekning notalarini chalishi mumkin (bir MIDI ustida boshqa tovush)
+    int synthNoteSrc (int l)
+    {
+        const int f = (int) synthLayer (l).getProperty ("follow", -1);
+        return f >= 0 && f < synthTrackCount() && f != l && (int) synthLayer (f).getProperty ("follow", -1) < 0 ? f : l;
+    }
+    // ---- foydalanuvchi MIDI banklari (barcha loyihalar uchun umumiy; ARP ro'yxatida "Mening banklarim")
+    struct UserBank { juce::String name; int key = 0, bars = 4, bpb = 4; juce::StringArray notes; };
+    static juce::File userBankFile()
+    {
+        auto d = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Azimxodjayev Music").getChildFile ("AZ BEAT");
+        d.createDirectory(); return d.getChildFile ("midi_banks.json");
+    }
+    static juce::Array<UserBank> loadUserBanks()
+    {
+        juce::Array<UserBank> r;
+        auto v = juce::JSON::parse (userBankFile());
+        if (auto* a = v.getArray())
+            for (auto& x : *a)
+            {
+                UserBank b; b.name = x["name"].toString(); b.key = (int) x["key"]; b.bars = juce::jmax (1, (int) x["bars"]); b.bpb = juce::jmax (2, (int) x["bpb"]);
+                if (auto* n = x["notes"].getArray()) for (auto& s2 : *n) b.notes.add (s2.toString());
+                if (b.name.isNotEmpty()) r.add (b);
+            }
+        return r;
+    }
+    static void saveUserBanks (const juce::Array<UserBank>& banks)
+    {
+        juce::Array<juce::var> arr;
+        for (auto& b : banks)
+        {
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("name", b.name); o->setProperty ("key", b.key); o->setProperty ("bars", b.bars); o->setProperty ("bpb", b.bpb);
+            juce::Array<juce::var> ns; for (auto& n : b.notes) ns.add (n); o->setProperty ("notes", ns);
+            arr.add (juce::var (o));
+        }
+        userBankFile().replaceWithText (juce::JSON::toString (juce::var (arr)));
+    }
+    // joriy trek notalarini (barcha bo'limlar) nom bilan bank qilib saqlash
+    void saveUserBank (int l, const juce::String& name)
+    {
+        auto banks = loadUserBanks();
+        UserBank b; b.name = name; b.key = (int) synthTree().getProperty ("key", 0); b.bars = synthBars(); b.bpb = juce::jmax (2, (int) synthTree().getProperty ("bpb", 4));
+        const int src = synthNoteSrc (l);
+        for (int part = 0; part < synth::numParts; ++part) b.notes.add (synthTree()[noteKey (part, src)].toString());
+        for (int i = banks.size(); --i >= 0;) if (banks.getReference (i).name == name) banks.remove (i);
+        banks.add (b); saveUserBanks (banks);
+    }
+    // bankni trekka qo'llash: joriy tonallikka transpozitsiya, joriy takt soniga moslash (takrorlash / kesish)
+    bool applyUserBank (int l, const juce::String& name)
+    {
+        for (auto& b : loadUserBanks())
+        {
+            if (b.name != name) continue;
+            int sh = (((int) synthTree().getProperty ("key", 0) - b.key) % 12 + 12) % 12; if (sh > 5) sh -= 12;
+            const double bankB = b.bars * b.bpb, curB = synthBars() * juce::jmax (2, (int) synthTree().getProperty ("bpb", 4));
+            auto t = synthTree();
+            for (int part = 0; part < synth::numParts; ++part)
+            {
+                const auto src = synth::notesFromString (b.notes[juce::jmin (part, b.notes.size() - 1)]);
+                synth::NoteList out;
+                for (double off = 0; off < curB - 1e-6; off += bankB)
+                    for (auto n : src)
+                    {
+                        n.start += off; n.pitch = juce::jlimit (0, 127, n.pitch + sh);
+                        if (n.start >= curB - 1e-6) continue;
+                        n.len = juce::jmin (n.len, (float) (curB - n.start));
+                        out.push_back (n);
+                    }
+                t.setProperty (noteKey (part, l), synth::notesToString (out), um());
+            }
+            auto c = synthLayer (l); c.setProperty ("userBank", name, nullptr); c.setProperty ("arp", 0, nullptr);
+            return true;
+        }
+        return false;
     }
     synth::NoteList synthNotes (int part, int l) { return synth::notesFromString (synthTree()["n" + juce::String (part) + "_" + juce::String (l)].toString()); }
     void setSynthNotes (int part, int l, const synth::NoteList& v) { synthTree().setProperty ("n" + juce::String (part) + "_" + juce::String (l), synth::notesToString (v), um()); }
@@ -1365,7 +1442,10 @@ private:
             }
             L.fxp = synth::fxFromTree (c.getChildWithName ("FX"));
             ss->anySolo |= L.solo;
-            for (int part = 0; part < synth::numParts; ++part) ss->notes[part][l] = synth::notesFromString (t[noteKey (part, l)].toString());
+            {
+                const int nsrc = synthNoteSrc (l);   // MIDI manba (boshqa trek notalari)
+                for (int part = 0; part < synth::numParts; ++part) ss->notes[part][l] = synth::notesFromString (t[noteKey (part, nsrc)].toString());
+            }
         }
         syncHosts();
         const juce::SpinLock::ScopedLockType lk (snapLock);
@@ -1538,6 +1618,8 @@ private:
         else synthEng.beginBlock (nullptr, 0, 120.0, n);
         processHosts (n, synthEng.pendingKick());
         synthEng.render (busBuf.getWritePointer (0), busBuf.getWritePointer (1), busBuf.getWritePointer (10), busBuf.getWritePointer (11), n);
+        if (! gateSynth.load()) for (int ch : { 0, 1, 10, 11 }) juce::FloatVectorOperations::clear (busBuf.getWritePointer (ch), n);   // SYNTH bo'limi o'chiq
+        const float beatGate = gateBeat.load() ? 1.0f : 0.0f;
         float lastPos[beat::numPads]; for (auto& x : lastPos) x = -1;
         float padPk[beat::numPads] {};
         juce::uint32 newest[beat::numPads] {};
@@ -1577,7 +1659,7 @@ private:
                     const double t = v.played - v.ahdA - v.ahdH;
                     if (t > 0) ahd = v.ahdD > 1 && t < v.ahdD ? 1.0f - (1.0f - v.sus) * (float) (t / v.ahdD) : v.sus;
                 }
-                const float g = v.env * fade * ahd;
+                const float g = v.env * fade * ahd * beatGate;
                 if (v.apDepth > 0.001f && ((i - juce::jmax (0, v.delay)) & 31) == 0)
                 {   // AUTO-PAN: tempo bilan sinxron (takt boshiga bog'langan) chap-o'ng tebranish
                     const double ph = std::fmod (apBeat0 + i * apInc, v.apRate) / v.apRate;
@@ -1675,6 +1757,9 @@ private:
     std::atomic<double> bpmCache { 120.0 };
     double outRate = 48000; bool dirty = false;
     double apBeat0 = 0, apInc = 0, apFree = 0;      // AUTO-PAN fazasi (audio oqimi)
+public:
+    std::atomic<bool> gateBeat { true }, gateSynth { true };   // bo'lim MUTE / SOLO (plagin: BEAT / SYNTH)
+private:
     juce::AbstractFifo uiFifo { 64 }; std::array<int, 64> uiQueue {};
     synth::Engine synthEng; std::shared_ptr<const synth::Snap> synthSnap; bool synthWasPlaying = false;
     juce::AbstractFifo synthFifo { 64 }; std::array<int, 64> synthQueue {};
@@ -2262,51 +2347,113 @@ private:
         g.setColour (Colours::white.withAlpha (0.025f)); g.fillRoundedRectangle (ir, 7);
         g.setColour (Colours::white.withAlpha (0.08f)); g.drawRoundedRectangle (ir.reduced (0.5f), 7, 1.0f);
         caps (g, "MASTER IMAGER", { ir.getX() + 8, ir.getY() + 4, 110, 10 }, 7.5f, Colour (0xff4ad6ff));
-        // goniometr (vektorskop): M — vertikal, S — gorizontal
-        auto sc = Rectangle<float> (ir.getX() + 6, ir.getY() + 16, 92, 92);
+        // ---- tovush maydoni (Ozone Imager uslubida): POLAR SAMPLE · POLAR LEVEL · LISSAJOUS — o'lchovli shkala (dBFS)
+        auto sc = imagerScope();
         g.setColour (Colour (0xff09080b)); g.fillRoundedRectangle (sc, 6);
-        const auto c = sc.getCentre(); const float rad = sc.getWidth() * 0.46f;
-        g.setColour (Colours::white.withAlpha (0.07f));
-        g.drawLine (c.x, sc.getY() + 3, c.x, sc.getBottom() - 3, 1.0f); g.drawLine (sc.getX() + 3, c.y, sc.getRight() - 3, c.y, 1.0f);
-        g.drawLine (c.x - rad * 0.7f, c.y - rad * 0.7f, c.x + rad * 0.7f, c.y + rad * 0.7f, 1.0f);
-        g.drawLine (c.x + rad * 0.7f, c.y - rad * 0.7f, c.x - rad * 0.7f, c.y + rad * 0.7f, 1.0f);
-        g.drawEllipse (Rectangle<float> (rad * 2, rad * 2).withCentre (c), 1.0f);
-        label (g, "L", { sc.getX() + 4, sc.getY() + 3, 10, 9 }, 7, dim2, Justification::centredLeft, 700);
-        label (g, "R", { sc.getRight() - 13, sc.getY() + 3, 10, 9 }, 7, dim2, Justification::centredRight, 700);
-        label (g, "M", { c.x - 5, sc.getY() + 2, 10, 9 }, 7, dim2, Justification::centred, 700);
-        constexpr int N = 640; const int w = plugin.scopeW.load (std::memory_order_acquire);
-        float pk = 1e-4f;
+        constexpr int N = 1024; const int w = plugin.scopeW.load (std::memory_order_acquire);
+        float pk = 0.0f;
         for (int i = 0; i < N; ++i)
         {
             const auto k = (size_t) ((w - 1 - i) & (AzBeatPlugin::scopeN - 1));
             pk = jmax (pk, std::abs (plugin.scopeL[k].load (std::memory_order_relaxed)), std::abs (plugin.scopeR[k].load (std::memory_order_relaxed)));
         }
-        // me'yordan oshdi (0 dBFS ga yetdi yoki master metr qizilda): qizil ogohlantirish 1.5 soniya ushlanadi
+        // me'yordan oshish: faqat haqiqiy 0 dBFS dan yuqori (namuna > 1.0) — oshgan miqdori dB da ko'rsatiladi
         {
-            float mp = 0; for (auto& b : plugin.busPeak) mp = jmax (mp, b.load());
-            if (finalPeak) mp = jmax (mp, finalPeak());
-            if (pk >= 0.989f || mp >= 0.989f) clipUntil = Time::getMillisecondCounter() + 1500;
+            float mp = pk; if (finalPeak) mp = jmax (mp, finalPeak());
+            if (mp > 1.0f) { clipUntil = Time::getMillisecondCounter() + 1500; clipOver = jmax (mp > 1.0f ? Decibels::gainToDecibels (mp) : 0.0f, Time::getMillisecondCounter() < clipUntil - 1400 ? clipOver : 0.0f); }
         }
         const bool clipping = Time::getMillisecondCounter() < clipUntil;
-        scopeGain = jmax (1.0f, scopeGain * 0.9f + 0.1f * (0.9f / pk));      // avtomatik masshtab (jimlikda shovqin kattalashmaydi)
-        scopeGain = jmin (scopeGain, 40.0f);
-        const float sk = rad * 0.7071f * jmin (scopeGain, 1.0f / pk);
-        const auto col = clipping ? red : Colour (0xff4ad6ff);
+        if (! clipping) clipOver = 0.0f;
+        peakHold = jmax (pk, peakHold * 0.97f);
+        const auto col = Colour (0xff4ad6ff);
+        auto dbR = [] (float amp) { return jlimit (0.0f, 1.0f, (Decibels::gainToDecibels (amp, -60.0f) + 48.0f) / 48.0f); };   // radius: -48 .. 0 dBFS
+        const int mode = imgMode;
+        if (mode < 2)
+        {   // yarim aylana: chap 45° = faqat L, tepaga = mono, o'ng 45° = faqat R, gorizont = teskari faza
+            const Point<float> o (sc.getCentreX(), sc.getBottom() - 13);
+            const float rad = jmin (sc.getWidth() * 0.47f, sc.getHeight() - 20.0f);
+            g.setColour (Colours::white.withAlpha (0.08f));
+            for (float db : { 0.0f, -6.0f, -12.0f, -24.0f })
+            {
+                const float rr = rad * (db + 48.0f) / 48.0f;
+                Path a; a.addCentredArc (o.x, o.y, rr, rr, 0, -MathConstants<float>::halfPi, MathConstants<float>::halfPi, true);
+                g.strokePath (a, PathStrokeType (db == 0.0f ? 1.2f : 0.7f));
+            }
+            g.drawLine (o.x - rad, o.y, o.x + rad, o.y, 0.8f);
+            g.drawLine (o.x, o.y, o.x, o.y - rad, 0.7f);
+            g.drawLine (o.x, o.y, o.x - rad * 0.7071f, o.y - rad * 0.7071f, 0.7f);
+            g.drawLine (o.x, o.y, o.x + rad * 0.7071f, o.y - rad * 0.7071f, 0.7f);
+            label (g, "L", { o.x - rad * 0.7071f - 9, o.y - rad * 0.7071f - 9, 9, 9 }, 7, dim2, Justification::centred, 700);
+            label (g, "R", { o.x + rad * 0.7071f, o.y - rad * 0.7071f - 9, 9, 9 }, 7, dim2, Justification::centred, 700);
+            label (g, "0", { o.x + 2, o.y - rad - 1, 10, 8 }, 6, dim2, Justification::centredLeft, 600);
+            label (g, "-12", { o.x + 2, o.y - rad * 0.75f - 1, 16, 8 }, 6, dim2, Justification::centredLeft, 600);
+            if (mode == 0)
+            {   // POLAR SAMPLE: har bir namuna — nuqta
+                for (int i = 0; i < N; ++i)
+                {
+                    const auto k = (size_t) ((w - 1 - i) & (AzBeatPlugin::scopeN - 1));
+                    const float l = plugin.scopeL[k].load (std::memory_order_relaxed), r = plugin.scopeR[k].load (std::memory_order_relaxed);
+                    float x = (r - l) * 0.7071f, y = (l + r) * 0.7071f;
+                    if (y < 0) { x = -x; y = -y; }
+                    const float amp = std::sqrt (x * x + y * y);
+                    if (amp < 1e-5f) continue;
+                    const float rr = rad * dbR (amp) / amp;
+                    const bool over = std::abs (l) > 1.0f || std::abs (r) > 1.0f;
+                    g.setColour ((over ? red : col).withAlpha (0.65f * (1.0f - (float) i / N) + 0.1f));
+                    g.fillRect (o.x + x * rr - 0.6f, o.y - y * rr - 0.6f, 1.3f, 1.3f);
+                }
+            }
+            else
+            {   // POLAR LEVEL: yo'nalish bo'yicha o'rtacha daraja (nurlar)
+                constexpr int B = 37; float acc[B] {}; int cnt[B] {};
+                for (int i = 0; i < N; ++i)
+                {
+                    const auto k = (size_t) ((w - 1 - i) & (AzBeatPlugin::scopeN - 1));
+                    const float l = plugin.scopeL[k].load (std::memory_order_relaxed), r = plugin.scopeR[k].load (std::memory_order_relaxed);
+                    float x = (r - l) * 0.7071f, y = (l + r) * 0.7071f;
+                    if (y < 0) { x = -x; y = -y; }
+                    const float e = x * x + y * y; if (e < 1e-10f) continue;
+                    const int b = jlimit (0, B - 1, (int) ((std::atan2 (y, x) / MathConstants<float>::pi) * (B - 1) + 0.5f));
+                    acc[b] += e; ++cnt[b];
+                }
+                for (int b = 0; b < B; ++b)
+                {
+                    if (cnt[b] == 0) continue;
+                    const float a = MathConstants<float>::pi * b / (B - 1), lv = std::sqrt (acc[b] / cnt[b]) * std::sqrt ((float) cnt[b] / N * B);
+                    const float rr = rad * dbR (lv);
+                    g.setColour (col.withAlpha (0.85f));
+                    g.drawLine (o.x, o.y, o.x + std::cos (a) * rr, o.y - std::sin (a) * rr, 2.2f);
+                }
+            }
+        }
+        else
+        {   // LISSAJOUS: 45° burilgan goniometr, qat'iy shkala (chekka = 0 dBFS)
+            const auto c = sc.withTrimmedBottom (10).getCentre(); const float rad = jmin (sc.getWidth(), sc.getHeight() - 10) * 0.46f;
+            g.setColour (Colours::white.withAlpha (0.08f));
+            Path d; d.addQuadrilateral (c.x, c.y - rad, c.x + rad, c.y, c.x, c.y + rad, c.x - rad, c.y); g.strokePath (d, PathStrokeType (1.0f));
+            g.drawLine (c.x, c.y - rad, c.x, c.y + rad, 0.7f); g.drawLine (c.x - rad, c.y, c.x + rad, c.y, 0.7f);
+            label (g, "L", { c.x - rad * 0.5f - 10, c.y - rad * 0.5f - 10, 9, 9 }, 7, dim2, Justification::centred, 700);
+            label (g, "R", { c.x + rad * 0.5f + 1, c.y - rad * 0.5f - 10, 9, 9 }, 7, dim2, Justification::centred, 700);
+            for (int i = 0; i < N; ++i)
+            {
+                const auto k = (size_t) ((w - 1 - i) & (AzBeatPlugin::scopeN - 1));
+                const float l = plugin.scopeL[k].load (std::memory_order_relaxed), r = plugin.scopeR[k].load (std::memory_order_relaxed);
+                const float x = c.x + (r - l) * 0.7071f * rad, y = c.y - (l + r) * 0.7071f * rad;
+                const bool over = std::abs (l) > 1.0f || std::abs (r) > 1.0f;
+                g.setColour ((over ? red : col).withAlpha (0.65f * (1.0f - (float) i / N) + 0.1f));
+                g.fillRect (x - 0.6f, y - 0.6f, 1.3f, 1.3f);
+            }
+        }
+        // rejim (bosib almashtiriladi) va cho'qqi
+        static const char* modeN[] = { "POLAR SAMPLE", "POLAR LEVEL", "LISSAJOUS" };
+        label (g, String (modeN[mode]) + String::fromUTF8 (" \xe2\x96\xb8"), { sc.getX() + 3, sc.getBottom() - 10, sc.getWidth() - 6, 9 }, 6.5f, Colour (0xff3ddc97), Justification::centredLeft, 800);
+        label (g, "PK " + (peakHold > 1e-6f ? String (Decibels::gainToDecibels (peakHold), 1) : String ("-inf")), { sc.getX() + 3, sc.getBottom() - 10, sc.getWidth() - 6, 9 },
+               6.5f, peakHold > 1.0f ? red : peakHold > 0.89f ? yellow : dim, Justification::centredRight, 700);
         if (clipping)
         {
-            g.setColour (red.withAlpha (0.16f)); g.fillRoundedRectangle (sc, 6);
-            g.setColour (red); g.drawRoundedRectangle (ir.reduced (0.5f), 7, 1.6f);
-            g.setColour (red.withAlpha (0.85f)); g.fillRoundedRectangle (sc.getX() + 4, sc.getBottom() - 15, sc.getWidth() - 8, 11, 3);
-            label (g, U ("ME'YORDAN OSHDI"), { sc.getX() + 4, sc.getBottom() - 15, sc.getWidth() - 8, 11 }, 7, Colours::white, Justification::centred, 800);
-        }
-        for (int i = 0; i < N; ++i)
-        {
-            const auto k = (size_t) ((w - 1 - i) & (AzBeatPlugin::scopeN - 1));
-            const float l = plugin.scopeL[k].load (std::memory_order_relaxed), r = plugin.scopeR[k].load (std::memory_order_relaxed);
-            const float x = c.x + (r - l) * sk, y = c.y - (l + r) * sk;
-            if (! sc.reduced (2).contains (x, y)) continue;
-            g.setColour (col.withAlpha (0.75f * (1.0f - (float) i / N) + 0.08f));
-            g.fillRect (x - 0.6f, y - 0.6f, 1.3f, 1.3f);
+            g.setColour (red); g.drawRoundedRectangle (sc.reduced (0.5f), 6, 1.4f);
+            g.setColour (red.withAlpha (0.9f)); g.fillRoundedRectangle (sc.getX() + 4, sc.getY() + 3, sc.getWidth() - 8, 11, 3);
+            label (g, String ("CLIP +") + String (clipOver, 1) + " dB", { sc.getX() + 4, sc.getY() + 3, sc.getWidth() - 8, 11 }, 7, Colours::white, Justification::centred, 800);
         }
         // korrelyatsiya: -1 (faza muammosi) .. 0 .. +1 (mono)
         const float corr = jlimit (-1.0f, 1.0f, plugin.imgCorr.load());
@@ -2732,6 +2879,7 @@ public:
     void mouseDown (const juce::MouseEvent& e) override
     {
         dragMode = 0;
+        if (imagerScope().contains (e.position)) { imgMode = (imgMode + 1) % 3; azgate::track ("imager_mode"); repaint (imagerRect().toNearestInt()); return; }
         for (int p = 0; p < beat::numPads; ++p)
             for (int w = 0; w < 2; ++w)
                 if (padMS (p, w).expanded (2).contains (e.position) || rowMS (p, w).contains (e.position))
@@ -3166,8 +3314,10 @@ private:
     WSlider busF[beat::numBuses], fxF, peAmtK, peD1K, peBrkK, peD2K, fCutK, fResK, fGainK, holdK, envDecK, susK;
     WSlider padF[beat::numPads];
     WSlider widthK; juce::TextButton bassMonoB, lupaB;
-    float scopeGain = 1.0f;
+    float scopeGain = 1.0f, peakHold = 0.0f, clipOver = 0.0f;
     juce::uint32 clipUntil = 0;
+    int imgMode = 0;      // 0 POLAR SAMPLE, 1 POLAR LEVEL, 2 LISSAJOUS
+    juce::Rectangle<float> imagerScope() const { auto ir = imagerRect(); return { ir.getX() + 6, ir.getY() + 15, 96, ir.getHeight() - 19 }; }
 
     // ================================================================ bo'limlar: yig'ish / ochish va "Lupa" (sichqoncha bilan yaqinlashtirish)
     // Bo'lim — tuvalning bir qismi: ichidagi boshqaruvlar va chizma tabiiy (to'liq ochiq) koordinatalarda qoladi,

@@ -167,9 +167,20 @@ public:
             d.push_back ({ id + "gain", n + "Gain", -12, 12, 0, 0, mf ([b] (const az4000::Params& p) { return p.band[b].gain; }), ms ([b] (az4000::Params& p, float v) { p.band[b].gain = v; }), 0, "dB" });
             d.push_back ({ id + "thr", n + "Threshold", -60, 0, -18, 0, mf ([b] (const az4000::Params& p) { return p.band[b].thr; }), ms ([b] (az4000::Params& p, float v) { p.band[b].thr = v; }), 0, "dB" });
         }
+        static const char* secN[] = { "BEAT", "SYNTH", "DJ", "AZ-LOOPS" }, *secId[] = { "beat", "synth", "dj", "loops" };
+        for (int k = 0; k < 4; ++k)
+        {
+            d.push_back ({ juce::String ("sec_") + secId[k] + "_mute", juce::String (secN[k]) + " Section Mute", 0, 1, 0, 1, [this, k] { return secMute[k].load() ? 1.0f : 0.0f; }, [this, k] (float v) { secMute[k] = v > 0.5f; } });
+            d.push_back ({ juce::String ("sec_") + secId[k] + "_solo", juce::String (secN[k]) + " Section Solo", 0, 1, 0, 1, [this, k] { return secSolo[k].load() ? 1.0f : 0.0f; }, [this, k] (float v) { secSolo[k] = v > 0.5f; } });
+        }
         automation.build (*this, std::move (d));
     }
-    ~AzBeatProcessor() override { plugin.reset(); }
+    ~AzBeatProcessor() override
+    {
+        bounceCancel = true;
+        for (int i = 0; i < 500 && bounceRunning.load(); ++i) juce::Thread::sleep (10);   // bounce tugashini kutamiz
+        plugin.reset();
+    }
 
     const juce::String getName() const override { return "AZ BEAT"; }
     bool acceptsMidi() const override  { return true; }
@@ -259,15 +270,16 @@ public:
                 m.setTimeStamp (off / sampleRate);
                 midi.messages.push_back (m);
             });
+            plugin->gateBeat = secActive (0); plugin->gateSynth = secActive (1);
             const double t0 = blockPpq * 60.0 / bpm, t1 = t0 + n / sampleRate;
             te::PluginRenderContext rc;
             rc.destBuffer = &tmp; rc.bufferStartSample = 0; rc.bufferNumSamples = n;
             rc.bufferForMidiMessages = &midi; rc.midiBufferOffset = 0;
             rc.editTime = { { t0 }, { t1 } }; rc.isPlaying = playing;
             plugin->applyToBuffer (rc);
-            if (! dj.neutral()) dj.process (tmp, n, bpm, blockPpq, playing);   // AZ DJ mikseri (BEAT — uning bir kanali)
-            loops.process (tmp, n, bpm, blockPpq, playing);                   // AZ-LOOPS treklari (tempo va taktga sinxron)
-            mst.process (tmp, n);                                             // MASTER: AZ-4000
+            if (! dj.neutral() && secActive (2)) dj.process (tmp, n, bpm, blockPpq, playing);   // AZ DJ mikseri (BEAT — uning bir kanali)
+            if (secActive (3)) loops.process (tmp, n, bpm, blockPpq, playing);              // AZ-LOOPS treklari (tempo va taktga sinxron)
+            mst.process (tmp, n);                                                           // MASTER: AZ-4000
             if (buffer.getNumChannels() >= 2) { buffer.copyFrom (0, pos0, tmp, 0, 0, n); buffer.copyFrom (1, pos0, tmp, 1, 0, n); }
             else if (buffer.getNumChannels() == 1) { buffer.copyFromWithRamp (0, pos0, tmp.getReadPointer (0), n, 0.5f, 0.5f); buffer.addFrom (0, pos0, tmp, 1, 0, n, 0.5f); }
             // metronom (klik): har zarbda, takt boshida baland
@@ -381,6 +393,90 @@ public:
     azloops::Engine loops;           // AZ-LOOPS
     az4000::Processor mst;           // MASTER: AZ-4000
     azauto::Binder automation;       // DAW avtomatizatsiyasi
+    // ---- bo'limlar: umumiy MUTE / SOLO (0 BEAT, 1 SYNTH, 2 DJ, 3 AZ-LOOPS)
+    std::atomic<bool> secMute[4] {}, secSolo[4] {};
+    bool secActive (int i) const
+    {
+        bool any = false; for (auto& x : secSolo) any |= x.load();
+        return ! secMute[i].load() && (! any || secSolo[i].load());
+    }
+    // ---- BOUNCE: butun miks (BEAT + SYNTH + DJ + AZ-LOOPS + AZ-4000) WAV faylga, oflayn (real vaqtdan tezroq)
+    std::atomic<float> bounceProgress { -1.0f };
+    std::atomic<bool> bounceCancel { false }, bounceRunning { false };
+    juce::File lastBounce;
+    std::function<void (juce::File)> onBounceDone;
+    static juce::File bounceDir()
+    {
+        auto d = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("AZ BEAT Bounce");
+        d.createDirectory(); return d;
+    }
+    bool startBounce (int bars, bool song)
+    {
+        if (bounceRunning.load() || plugin == nullptr || sampleRate <= 0) return false;
+        auto st = plugin->synthTree();
+        const bool prevSong = (bool) st.getProperty ("songMode", false);
+        if (song) { st.setProperty ("songMode", true, nullptr); plugin->rebuildForTest(); bars = synth::songBars(); }
+        const double bpm = edit.tempoSequence.tempo.bpm.load();
+        const int bpb = juce::jmax (2, (int) st.getProperty ("bpb", 4));
+        const double beats = bars * (double) bpb, sr = sampleRate;
+        const juce::int64 total = (juce::int64) (beats * 60.0 / bpm * sr + 2.5 * sr);   // + 2.5 s dum (reverb, delay)
+        auto f = bounceDir().getNonexistentChildFile ("AZ BEAT Mix " + juce::String (juce::roundToInt (bpm)) + " BPM " + juce::String (bars) + " takt "
+                                                      + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M"), ".wav", false);
+        suspendProcessing (true);
+        bounceRunning = true; bounceCancel = false; bounceProgress = 0.0f;
+        azgate::track (song ? "bounce_song" : "bounce");
+        juce::Thread::launch ([this, total, beats, bpm, sr, f, song, prevSong]
+        {
+            bool ok = false;
+            if (auto os = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
+            {
+                juce::WavAudioFormat wav;
+                if (auto w = std::unique_ptr<juce::AudioFormatWriter> (wav.createWriterFor (os.get(), sr, 2, 24, {}, 0)))
+                {
+                    os.release();
+                    double ppq = 0; juce::int64 done = 0;
+                    while (done < total && ! bounceCancel.load())
+                    {
+                        const int n = (int) std::min<juce::int64> ((juce::int64) maxChunk, total - done);
+                        const bool play = ppq < beats;
+                        midi.clear();
+                        dj.collectMidi (n, [this] (int pad, int vel, int off)
+                        {
+                            if (pad < 0 || pad >= beat::numPads || midi.messages.size() >= midi.messages.capacity()) return;
+                            auto m = juce::MidiMessage::noteOn (1, beat::firstNote + pad, (juce::uint8) juce::jlimit (1, 127, vel));
+                            m.setTimeStamp (off / sampleRate); midi.messages.push_back (m);
+                        });
+                        plugin->gateBeat = secActive (0); plugin->gateSynth = secActive (1);
+                        te::PluginRenderContext rc;
+                        rc.destBuffer = &tmp; rc.bufferStartSample = 0; rc.bufferNumSamples = n;
+                        rc.bufferForMidiMessages = &midi; rc.midiBufferOffset = 0;
+                        const double t0 = ppq * 60.0 / bpm; rc.editTime = { { t0 }, { t0 + n / sr } }; rc.isPlaying = play;
+                        plugin->applyToBuffer (rc);
+                        if (! dj.neutral() && secActive (2)) dj.process (tmp, n, bpm, ppq, play);
+                        if (secActive (3)) loops.process (tmp, n, bpm, ppq, play);
+                        mst.process (tmp, n);
+                        w->writeFromAudioSampleBuffer (tmp, 0, n);
+                        ppq += n / sr * bpm / 60.0; done += n;
+                        bounceProgress = (float) done / (float) total;
+                    }
+                    ok = ! bounceCancel.load();
+                }
+            }
+            juce::MessageManager::callAsync ([safe = juce::WeakReference<AzBeatProcessor> (this), f, ok, song, prevSong]
+            {
+                if (auto* p = safe.get())
+                {
+                    if (song && p->plugin) { p->plugin->synthTree().setProperty ("songMode", prevSong, nullptr); p->plugin->rebuildForTest(); }
+                    p->suspendProcessing (false);
+                    p->bounceProgress = -1.0f;
+                    if (ok) p->lastBounce = f; else f.deleteFile();
+                    if (ok && p->onBounceDone) p->onBounceDone (f);
+                }
+            });
+            bounceRunning = false;
+        });
+        return true;
+    }
     void updateLatency() { setLatencySamples (mst.params().on ? mst.latency() : 0); }
     juce::String loopsUsage() const
     {
@@ -465,6 +561,42 @@ struct MidiDragChip : public juce::Component, public juce::SettableTooltipClient
     void mouseUp (const juce::MouseEvent&) override { dragging = false; }
 };
 
+// BOUNCE tugmasi: bosish — render menyusi; tayyor bo'lgach — tugmani DAW trekiga sudrab tashlang
+struct BounceChip : public juce::Component, public juce::SettableTooltipClient
+{
+    std::function<void()> onMenu;
+    std::function<juce::File()> file;
+    std::function<float()> progress;
+    bool dragging = false, dragged = false;
+    BounceChip() { setTooltip (juce::String::fromUTF8 ("BOUNCE: tayyor miksni (BEAT + SYNTH + DJ + AZ-LOOPS + AZ-4000) WAV qilib render qilish. Tayyor bo'lgach shu tugmani DAW trekiga sudrang")); }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (1);
+        const float pr = progress ? progress() : -1.0f;
+        const bool ready = pr < 0 && file && file().existsAsFile();
+        const auto col = ready ? juce::Colour (0xff3ddc97) : juce::Colour (0xffff7a59);
+        g.setColour (col.withAlpha (isMouseOver() ? 0.32f : 0.18f)); g.fillRoundedRectangle (r, 5);
+        if (pr >= 0) { g.setColour (col.withAlpha (0.45f)); g.fillRoundedRectangle (r.withWidth (r.getWidth() * pr), 5); }
+        g.setColour (col.withAlpha (0.75f)); g.drawRoundedRectangle (r, 5, 1);
+        const juce::String t = pr >= 0 ? juce::String ("BOUNCE ") + juce::String (juce::roundToInt (pr * 100)) + "%"
+                             : ready ? juce::String::fromUTF8 ("MIX \xe2\x87\xa9 \xe2\x96\xbe") : juce::String::fromUTF8 ("BOUNCE \xe2\x96\xbe");
+        label (g, t, r, 10.5f, col.brighter (0.4f), juce::Justification::centred, 800);
+    }
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override  { repaint(); }
+    void mouseDown (const juce::MouseEvent&) override { dragged = false; }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragging || e.getDistanceFromDragStart() < 5 || ! file) return;
+        const auto f = file();
+        if (! f.existsAsFile()) return;
+        dragging = dragged = true;
+        azgate::track ("bounce_drag");
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this, [this] { dragging = false; });
+    }
+    void mouseUp (const juce::MouseEvent&) override { dragging = false; if (! dragged && onMenu) onMenu(); }
+};
+
 // =============================================================================  muharrir: tepa panel + AZ BEAT oynasi (masshtablanadi)
 class AzBeatEditorWindow : public juce::AudioProcessorEditor, private juce::Timer, private AzService::Listener
 {
@@ -522,6 +654,30 @@ public:
         tabSynth.onClick = [this] { showTab (1); };
         tabDJ.onClick = [this] { showTab (2); };
         tabLoops.onClick = [this] { showTab (3); };
+        // bo'limlarni umumiy MUTE / SOLO qilish
+        static const char* secN[] = { "BEAT", "SYNTH", "DJ", "AZ-LOOPS" };
+        for (int k = 0; k < 4; ++k)
+        {
+            for (int w = 0; w < 2; ++w)
+            {
+                auto& b = w == 0 ? secMB[k] : secSB[k];
+                addAndMakeVisible (b); b.setButtonText (w == 0 ? "M" : "S"); b.setClickingTogglesState (true); b.setWantsKeyboardFocus (false);
+                b.getProperties().set ("radius", 2.0f);
+                b.setColour (juce::TextButton::buttonOnColourId, w == 0 ? az::yellow : az::green); b.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+                b.setTooltip (juce::String (secN[k]) + (w == 0 ? juce::String::fromUTF8 (" bo'limini o'chirish (MUTE)") : juce::String::fromUTF8 (" bo'limini yakka tinglash (SOLO)")));
+                b.onClick = [this, k, w] { (w == 0 ? proc.secMute[k] : proc.secSolo[k]) = (w == 0 ? secMB[k] : secSB[k]).getToggleState(); azgate::track (w == 0 ? "section_mute" : "section_solo"); };
+            }
+        }
+        // BOUNCE
+        addAndMakeVisible (bounceChip);
+        bounceChip.progress = [this] { return proc.bounceProgress.load(); };
+        bounceChip.file = [this] { return proc.lastBounce; };
+        bounceChip.onMenu = [this] { showBounceMenu(); };
+        proc.onBounceDone = [safe = juce::Component::SafePointer<AzBeatEditorWindow> (this)] (juce::File f)
+        {
+            if (auto* w = safe.getComponent())
+                w->toast (juce::String::fromUTF8 ("BOUNCE tayyor: ") + f.getFileName() + juce::String::fromUTF8 (" \xe2\x80\x94 \"MIX\" tugmasini DAW trekiga sudrang"));
+        };
         addAndMakeVisible (licB); licB.getProperties().set ("radius", 5.0f); licB.setWantsKeyboardFocus (false);
         licB.onClick = [this] { azgate::track ("account_open"); showAccount ({}); };
         updateLicButton();
@@ -596,12 +752,25 @@ public:
         tabSynth.setBounds (bar.removeFromLeft (64)); bar.removeFromLeft (4);
         tabDJ.setBounds (bar.removeFromLeft (44)); bar.removeFromLeft (4);
         tabLoops.setBounds (bar.removeFromLeft (78)); bar.removeFromLeft (10);
+        {   // M / S: har bir bo'lim tugmasining o'ng yonida (ustma-ust)
+            juce::TextButton* tabs[] = { &tabBeat, &tabSynth, &tabDJ, &tabLoops };
+            const int sh = 18;   // tablarni o'ngga surish
+            for (int k = 0; k < 4; ++k)
+            {
+                auto tr = tabs[k]->getBounds().translated (k * sh, 0);
+                tabs[k]->setBounds (tr);
+                secMB[k].setBounds (tr.getRight() + 2, tr.getY(), 15, tr.getHeight() / 2 - 1);
+                secSB[k].setBounds (tr.getRight() + 2, tr.getY() + tr.getHeight() / 2 + 1, 15, tr.getHeight() / 2 - 1);
+            }
+            bar.removeFromLeft (4 * sh);
+        }
         zIn.setBounds (bar.removeFromRight (24)); bar.removeFromRight (2);
         zPct.setBounds (bar.removeFromRight (48)); bar.removeFromRight (2);
         zOut.setBounds (bar.removeFromRight (24)); bar.removeFromRight (10);
        #if AZ_MOBILE
         licB.setBounds (bar.removeFromRight (60)); bar.removeFromRight (6);
         statusR = bar.removeFromRight (wide ? 150 : 84); bar.removeFromRight (6);
+        bounceChip.setBounds (bar.removeFromRight (86)); bar.removeFromRight (6);
         if (header != nullptr) header->setBounds (bar);
         layoutStage();
         zPct.setButtonText (autoFit ? juce::String::fromUTF8 ("Fit") : juce::String (juce::roundToInt (scale * 100)) + "%");
@@ -609,6 +778,7 @@ public:
         midiChip.setBounds (bar.removeFromRight (70)); bar.removeFromRight (10);
         licB.setBounds (bar.removeFromRight (66)); bar.removeFromRight (8);
         statusR = bar.removeFromRight (wide ? 150 : 96); bar.removeFromRight (8);
+        bounceChip.setBounds (bar.removeFromRight (92)); bar.removeFromRight (8);
         if (header != nullptr) header->setBounds (bar);
         layoutStage();
         zPct.setButtonText (autoFit ? juce::String::fromUTF8 ("Fit") : juce::String (juce::roundToInt (scale * 100)) + "%");
@@ -814,6 +984,12 @@ private:
             if (masterPanel) masterPanel->refresh();
         }
         repaint (statusR);
+        if (proc.bounceProgress.load() >= 0 || bounceShown != proc.lastBounce.getFullPathName()) { bounceChip.repaint(); bounceShown = proc.lastBounce.getFullPathName(); }
+        for (int k = 0; k < 4; ++k)
+        {   // avtomatizatsiya o'zgartirsa ham tugmalar holati to'g'ri ko'rinadi
+            secMB[k].setToggleState (proc.secMute[k].load(), juce::dontSendNotification);
+            secSB[k].setToggleState (proc.secSolo[k].load(), juce::dontSendNotification);
+        }
         if (toastL.isVisible() && juce::Time::getMillisecondCounter() > toastUntil) toastL.setVisible (false);
     }
     bool keyPressed (const juce::KeyPress& k) override
@@ -926,6 +1102,33 @@ private:
     std::unique_ptr<BeatEditor> content;
     juce::Component* header = nullptr;
     MidiDragChip midiChip;
+    BounceChip bounceChip;
+    juce::String bounceShown;
+    juce::TextButton secMB[4], secSB[4];
+    void showBounceMenu()
+    {
+        if (proc.bounceRunning.load()) { proc.bounceCancel = true; toast (juce::String::fromUTF8 ("BOUNCE bekor qilindi")); return; }
+        const int sb = proc.plugin ? proc.plugin->synthBars() : 4;
+        juce::PopupMenu m;
+        m.addSectionHeader (juce::String::fromUTF8 ("BOUNCE \xc2\xb7 tayyor miks (WAV, 24-bit) \xc2\xb7 ") + juce::String (proc.edit.tempoSequence.tempo.bpm.load(), 1) + " BPM");
+        m.addItem (1, juce::String::fromUTF8 ("Joriy loop: ") + juce::String (sb) + " takt");
+        for (int b : { 8, 16, 32, 64 }) m.addItem (10 + b, juce::String (b) + " takt");
+        m.addItem (2, juce::String::fromUTF8 ("Butun qo'shiq (tuzilma: ") + juce::String (synth::songBars()) + " takt)");
+        if (proc.lastBounce.existsAsFile())
+        {
+            m.addSeparator();
+            m.addItem (3, juce::String::fromUTF8 ("Oxirgi bounce faylini papkada ko'rsatish"));
+        }
+        m.addSeparator();
+        m.addItem (0, juce::String::fromUTF8 ("Bo'limlar M / S holatiga ko'ra: faqat yoqilgan bo'limlar render qilinadi"), false);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bounceChip), [this, sb] (int r)
+        {
+            if (r == 3) { proc.lastBounce.revealToUser(); return; }
+            if (r <= 0) return;
+            const bool ok = r == 2 ? proc.startBounce (0, true) : proc.startBounce (r == 1 ? sb : r - 10, false);
+            if (! ok) toast (juce::String::fromUTF8 ("BOUNCE boshlanmadi (audio hali tayyor emas)"));
+        });
+    }
     juce::TextButton zOut, zIn, zPct, licB, tabBeat, tabSynth, tabDJ, tabLoops;
     std::unique_ptr<az::SynthEditor> synthView;
     std::unique_ptr<azdj::DJView> djView;

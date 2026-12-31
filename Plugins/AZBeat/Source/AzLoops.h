@@ -13,6 +13,7 @@
 #include "AzService.h"
 #include "AzGate.h"
 #include "signalsmith-stretch/signalsmith-stretch.h"
+#include "BeatFx.h"        // AZ SYNTH effektlari (Saturation, Doubler, Chorus, Phaser, Delay, Reverb) — loop treklarida ham
 #include <set>
 #include <map>
 #include <complex>
@@ -442,6 +443,11 @@ struct Slot
         for (int i = 0; i < maxSeg; ++i) mask[(size_t) i].store (o.mask[(size_t) i].load());
         segPerBeat = o.segPerBeat.load(); maskOn = o.maskOn.load();
     }
+    // EFFECT (AZ SYNTH bilan bir xil zanjir va tayyor sozlamalar)
+    az::synth::FxParams fxp; juce::String fxPreset; mutable juce::SpinLock fxLock; az::synth::TrackFx fx; bool fxWasOn = false;
+    std::vector<float> wl, wr;
+    az::synth::FxParams getFx() const { const juce::SpinLock::ScopedLockType l (fxLock); return fxp; }
+    void setFx (const az::synth::FxParams& p, const juce::String& preset) { { const juce::SpinLock::ScopedLockType l (fxLock); fxp = p; } fxPreset = preset; }
     juce::String maskString() const { juce::String r; const int n = segCount(); for (int i = 0; i < n; ++i) r << (mask[(size_t) i].load() ? '1' : '0'); return r; }
     void maskFromString (const juce::String& m) { clearMask(); for (int i = 0; i < juce::jmin (maxSeg, m.length()); ++i) mask[(size_t) i].store (m[i] == '1' ? 1 : 0); }
 };
@@ -465,7 +471,13 @@ public:
     Engine() { catalog->addChangeListener (this); startTimerHz (10); }
     ~Engine() override { stopTimer(); alive.reset(); catalog->removeChangeListener (this); pool.removeAllJobs (true, 20000); }
 
-    void prepare (double rate) { sr = rate > 0 ? rate : 48000.0; for (auto* s : all()) s->renderedBpm = -1; }
+    void prepare (double rate)
+    {
+        sr = rate > 0 ? rate : 48000.0;
+        for (auto* s : all()) s->renderedBpm = -1;
+        for (auto& l : lanes) { l.fx.prepare (sr, scratchN); l.wl.assign ((size_t) scratchN, 0.0f); l.wr.assign ((size_t) scratchN, 0.0f); }
+    }
+    static constexpr int scratchN = 8192;
 
     // ---- audio oqimi: buferga qo'shadi
     std::atomic<double> ppqNow { 0.0 };
@@ -483,7 +495,19 @@ public:
             auto& l = lanes[i];
             const bool on = playing && ! l.mute.load() && (! anySolo || l.solo.load());
             const float target = on ? Decibels::decibelsToGain (l.gainDb.load() + l.level.load()) * mg : 0.0f;
-            mixSlot (l, buf, n, bpm, ppq, playing, target, true);
+            az::synth::FxParams fp; bool haveFx = false;
+            { const SpinLock::ScopedTryLockType fl (l.fxLock); if (fl.isLocked()) { fp = l.fxp; haveFx = true; } }
+            const bool fxOn = haveFx ? fp.any() : l.fxWasOn;
+            if (! fxOn || n > (int) l.wl.size()) { mixSlot (l, buf, n, bpm, ppq, playing, target, true); l.fxWasOn = false; continue; }
+            // trek effekti: alohida buferda chalib, effekt orqali umumiy miksga
+            if (! l.fxWasOn) l.fx.reset();
+            l.fxWasOn = true;
+            float* chs[2] = { l.wl.data(), l.wr.data() };
+            AudioBuffer<float> lb (chs, 2, n); lb.clear();
+            mixSlot (l, lb, n, bpm, ppq, playing, target, true);
+            if (haveFx) l.fx.process (l.wl.data(), l.wr.data(), n, fp, bpm);
+            buf.addFrom (0, 0, l.wl.data(), n);
+            if (buf.getNumChannels() > 1) buf.addFrom (1, 0, l.wr.data(), n);
         }
         if (preview.audio != nullptr)
         {
@@ -540,7 +564,7 @@ public:
     {
         auto& l = lanes[i];
         { const ScopedLock sl (lock); trash.push_back (std::move (l.audio)); l.audio.reset(); }
-        l.has = false; l.clip.reset(); l.item = {}; ++l.gen; l.clearMask(); l.maskOn = true;
+        l.has = false; l.clip.reset(); l.item = {}; ++l.gen; l.clearMask(); l.maskOn = true; l.setFx ({}, {});
         notify();
     }
     int effectiveSemis (const Slot& s) const
@@ -601,7 +625,8 @@ public:
             ValueTree c ("LANE");
             if (l.has) { c.setProperty ("id", l.item.id, nullptr); c.setProperty ("gain", l.gainDb.load(), nullptr); c.setProperty ("mute", l.mute.load(), nullptr);
                          c.setProperty ("solo", l.solo.load(), nullptr); c.setProperty ("semis", l.semis, nullptr);
-                         c.setProperty ("mask", l.maskString(), nullptr); c.setProperty ("spb", l.segPerBeat.load(), nullptr); c.setProperty ("maskOn", l.maskOn.load(), nullptr); }
+                         c.setProperty ("mask", l.maskString(), nullptr); c.setProperty ("spb", l.segPerBeat.load(), nullptr); c.setProperty ("maskOn", l.maskOn.load(), nullptr);
+                         auto fx = l.getFx(); if (fx.any() || l.fxPreset.isNotEmpty()) { ValueTree f ("FX"); az::synth::fxToTree (fx, f); f.setProperty ("preset", l.fxPreset, nullptr); c.appendChild (f, nullptr); } }
             v.appendChild (c, nullptr);
         }
         return v;
@@ -770,6 +795,7 @@ private:
             auto& l = lanes[i];
             l.item = it; l.level = it.levelDb(); l.has = true; l.semis = (int) c["semis"]; l.gainDb = (float) (double) c["gain"];
             l.mute = (bool) c["mute"]; l.solo = (bool) c["solo"]; l.renderedBpm = -1; ++l.gen;
+            { auto f = c.getChildWithName ("FX"); l.setFx (az::synth::fxFromTree (f), f["preset"].toString()); }
             l.segPerBeat = jlimit (1, 4, (int) c.getProperty ("spb", 4)); l.maskOn = (bool) c.getProperty ("maskOn", true); l.maskFromString (c["mask"].toString());
             c = {};
             load (l, false);

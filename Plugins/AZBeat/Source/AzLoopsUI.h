@@ -107,16 +107,26 @@ public:
             tb (L.mk, U ("BELGI"), true); L.mk.setColour (TextButton::buttonOnColourId, Colours::white); L.mk.setColour (TextButton::textColourOnId, Colour (0xff101012));
             L.mk.setTooltip (U ("Shu trekdagi belgilar: yoniq \xe2\x80\x94 faqat belgilangan joylar chaladi. Kartani bossangiz belgilarni tahrirlaysiz"));
             L.mk.onClick = [this, i] { eng.lanes[i].maskOn = lane[i].mk.getToggleState(); repaint(); };
+            tb (L.fx, "FX"); L.fx.setTooltip (U ("Effect: Saturation, Doubler, Chorus, Phaser, Delay, Reverb (AZ SYNTH bilan bir xil, tayyor sozlamalar)"));
+            L.fx.onClick = [this, i] { showFx (fxLane == i ? -1 : i); };
             L.m.setColour (TextButton::buttonOnColourId, az::yellow); L.s.setColour (TextButton::buttonOnColourId, az::green);
             L.m.onClick = [this, i] { eng.lanes[i].mute = lane[i].m.getToggleState(); };
             L.s.onClick = [this, i] { eng.lanes[i].solo = lane[i].s.getToggleState(); };
-            L.x.onClick = [this, i] { if (editTarget == i) editTarget = -1; eng.clearLane (i); };
+            L.x.onClick = [this, i] { if (editTarget == i) editTarget = -1; if (fxLane == i) showFx (-1); eng.clearLane (i); };
             L.dn.onClick = [this, i] { eng.lanes[i].semis = jmax (-12, eng.lanes[i].semis - 1); repaint(); };
             L.up.onClick = [this, i] { eng.lanes[i].semis = jmin (12, eng.lanes[i].semis + 1); repaint(); };
             addAndMakeVisible (L.g); L.g.setSliderStyle (Slider::LinearHorizontal); L.g.setTextBoxStyle (Slider::TextBoxRight, false, 50, 18);
             L.g.setRange (-30, 6, 0.1); L.g.setTextValueSuffix (" dB"); L.g.setDoubleClickReturnValue (true, 0);
             L.g.onValueChange = [this, i] { eng.lanes[i].gainDb = (float) lane[i].g.getValue(); };
         }
+        // EFFECT oynasi (loop trekida)
+        addChildComponent (fxPanel);
+        fxPanel.get = [this] { return fxLane >= 0 ? eng.lanes[fxLane].getFx() : az::synth::FxParams(); };
+        fxPanel.set = [this] (const az::synth::FxParams& p, const String& pn) { if (fxLane >= 0) { eng.lanes[fxLane].setFx (p, pn); azgate::trackT ("loops_fx"); syncControls(); } };
+        fxPanel.presetName = [this] { return fxLane >= 0 ? eng.lanes[fxLane].fxPreset : String(); };
+        fxPanel.trackName = [this] { return fxLane >= 0 ? "LOOP " + String (fxLane + 1) + String::fromUTF8 (" \xc2\xb7 ") + eng.lanes[fxLane].item.name : String(); };
+        fxPanel.onClose = [this] { showFx (-1); };
+        fxPanel.setAlwaysOnTop (true);
         eng.changed = [safe = Component::SafePointer<LoopsView> (this)] { if (auto* v = safe.getComponent()) { v->syncControls(); v->refreshList(); } };
         setSize (designW, designH);
         if (eng.catalog->getItems().isEmpty() || ! eng.catalog->isLoading()) eng.catalog->refresh();
@@ -145,6 +155,7 @@ public:
         volS.setBounds (600, 670, 210, 26);
         pitchS.setBounds (870, 670, 190, 26);
         dragChip.setBounds (1076, 664, 148, 38);
+        fxPanel.setBounds (232, 96, designW - 248, 640);
         {
             auto w = waveRect().toNearestInt();
             int bx = w.getRight() - 6;
@@ -162,6 +173,7 @@ public:
             auto& L = lane[i];
             L.x.setBounds (r.getRight() - 30, r.getY() + 8, 22, 20);
             L.mk.setBounds (r.getRight() - 140, r.getY() + 8, 50, 20);
+            L.fx.setBounds (r.getRight() - 176, r.getY() + 8, 32, 20);
             L.s.setBounds (r.getRight() - 58, r.getY() + 8, 24, 20);
             L.m.setBounds (r.getRight() - 86, r.getY() + 8, 24, 20);
             L.g.setBounds (r.getX() + 10, r.getBottom() - 34, lw - 96, 24);
@@ -223,7 +235,11 @@ private:
             L.m.setToggleState (l.mute.load(), dontSendNotification); L.s.setToggleState (l.solo.load(), dontSendNotification);
             L.g.setValue (l.gainDb.load(), dontSendNotification);
             L.mk.setToggleState (l.maskOn.load(), dontSendNotification);
-            for (Component* c : { (Component*) &L.m, (Component*) &L.s, (Component*) &L.x, (Component*) &L.g, (Component*) &L.dn, (Component*) &L.up, (Component*) &L.mk }) c->setEnabled (l.has);
+            {
+                const bool on = eng.lanes[i].getFx().any();
+                L.fx.setColour (TextButton::buttonColourId, on ? Colour (0xff3bc9b0).withAlpha (0.55f) : Colours::white.withAlpha (0.06f));
+            }
+            for (Component* c : { (Component*) &L.m, (Component*) &L.s, (Component*) &L.x, (Component*) &L.g, (Component*) &L.dn, (Component*) &L.up, (Component*) &L.mk, (Component*) &L.fx }) c->setEnabled (l.has);
         }
         playB.setButtonText (eng.previewPlaying.load() ? U ("\xe2\x96\xa0  To'xtatish") : U ("\xe2\x96\xb6  Tinglash"));
         if (editTarget >= 0 && ! eng.lanes[editTarget].has) editTarget = -1;
@@ -627,7 +643,15 @@ private:
         bool dragging = false;
     };
 
-    struct LaneCtl { TextButton m, s, x, dn, up, mk; Slider g; };
+    struct LaneCtl { TextButton m, s, x, dn, up, mk, fx; Slider g; };
+    az::FxPanel fxPanel;
+    int fxLane = -1;
+    void showFx (int ln)
+    {
+        fxLane = ln >= 0 && eng.lanes[ln].has ? ln : -1;
+        if (fxLane >= 0) { fxPanel.refresh(); fxPanel.toFront (false); azgate::track ("loops_fx_open"); }
+        fxPanel.setVisible (fxLane >= 0);
+    }
     float lanePos (int i) const
     {   // trekning joriy pozitsiyasi (0..1) — transport bo'yicha
         auto& l = eng.lanes[i];
