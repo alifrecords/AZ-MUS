@@ -1,8 +1,10 @@
 // =============================================================================
-//  AZ-LOOPS — interfeys (LOOPS tab). Dizayn o'lchami: 1240 × 900
+//  AZ-LOOPS — interfeys (LOOPS tab). Dizayn o'lchami: 1240 × 1070
 //  tepada: qidiruv, Metr va Ritm kutubxonasi (DRUM-SEQ bilan bir xil), moslash tugmalari
 //  chapda: kutubxona bo'limlari, paketlar, kategoriyalar, janr
-//  o'rtada: ro'yxat (BPM asl → joriy, tonallik, uslubga moslik %), pastda: pleyer va 4 loop treki
+//  o'rtada: ro'yxat (BPM asl → joriy, tonallik, uslubga moslik %), pastda: pleyer (BELGILASH) va 8 loop treki
+//  BELGILASH: to'lqin ustida kerakli bo'laklarni sichqoncha bilan belgilang — faqat ular chaladi, qolgani jim
+//  ro'yxatdan loopni trek kartasiga sudrab tashlash mumkin
 // =============================================================================
 #pragma once
 #include "AzLoops.h"
@@ -11,10 +13,10 @@ namespace azloops
 {
 using az::label; using az::caps; using az::U;
 
-class LoopsView : public Component, private Timer, private ListBoxModel
+class LoopsView : public Component, public DragAndDropContainer, public DragAndDropTarget, private Timer, private ListBoxModel
 {
 public:
-    static constexpr int designW = 1240, designH = 900;
+    static constexpr int designW = 1240, designH = 1070;
     std::function<void()> onBeatChanged;       // Metr / uslub o'zgardi — BEAT oynasi yangilansin
     std::function<String()> usageText;         // "DEMO: 3 / 10 ..." (protsessor beradi)
 
@@ -83,16 +85,32 @@ public:
        #endif
         dragChip.make = [this] (String& err) { return eng.exportPreview (err); };
         dragChip.onMsg = [this] (const String& m) { msg = m; repaint(); };
+        // BELGILASH asboblari
+        tb (maskB, U ("BELGI: ON"), true); maskB.setColour (TextButton::buttonOnColourId, Colours::white); maskB.setColour (TextButton::textColourOnId, Colour (0xff101012));
+        maskB.setTooltip (U ("Belgilangan bo'laklar chaladi, belgilanmaganlari jim. O'chirsangiz \xe2\x80\x94 butun loop chaladi (belgilar saqlanadi)"));
+        maskB.onClick = [this] { target().maskOn = maskB.getToggleState(); syncControls(); repaint(); };
+        tb (clearMaskB, U ("Belgini tozalash")); clearMaskB.onClick = [this] { target().clearMask(); repaint(); };
+        tb (allMaskB, U ("Teskari")); allMaskB.setTooltip (U ("Belgilarni teskari qilish"));
+        allMaskB.onClick = [this] { auto& t = target(); const int n = t.segCount(); for (int i = 0; i < n; ++i) t.mask[(size_t) i].store (t.mask[(size_t) i].load() ? 0 : 1); repaint(); };
+        addAndMakeVisible (gridBox);
+        gridBox.addItem ("Grid 1/4", 1); gridBox.addItem ("Grid 1/8", 2); gridBox.addItem ("Grid 1/16", 4);
+        gridBox.setTooltip (U ("Belgilash bo'laklari o'lchami (o'zgartirilsa belgilar tozalanadi)"));
+        gridBox.onChange = [this] { auto& t = target(); if (t.segPerBeat.load() != gridBox.getSelectedId()) { t.segPerBeat = gridBox.getSelectedId(); t.clearMask(); } repaint(); };
+        tb (editPrevB, U ("\xe2\x86\xa9 Tinglash")); editPrevB.setTooltip (U ("Belgilashni tanlangan (tinglanayotgan) loopga qaytarish"));
+        editPrevB.onClick = [this] { editTarget = -1; syncControls(); repaint(); };
 
         // treklar
         for (int i = 0; i < Engine::numLanes; ++i)
         {
             auto& L = lane[i];
             tb (L.m, "M", true); tb (L.s, "S", true); tb (L.x, String::fromUTF8 ("\xe2\x9c\x95")); tb (L.dn, "-"); tb (L.up, "+");
+            tb (L.mk, U ("BELGI"), true); L.mk.setColour (TextButton::buttonOnColourId, Colours::white); L.mk.setColour (TextButton::textColourOnId, Colour (0xff101012));
+            L.mk.setTooltip (U ("Shu trekdagi belgilar: yoniq \xe2\x80\x94 faqat belgilangan joylar chaladi. Kartani bossangiz belgilarni tahrirlaysiz"));
+            L.mk.onClick = [this, i] { eng.lanes[i].maskOn = lane[i].mk.getToggleState(); repaint(); };
             L.m.setColour (TextButton::buttonOnColourId, az::yellow); L.s.setColour (TextButton::buttonOnColourId, az::green);
             L.m.onClick = [this, i] { eng.lanes[i].mute = lane[i].m.getToggleState(); };
             L.s.onClick = [this, i] { eng.lanes[i].solo = lane[i].s.getToggleState(); };
-            L.x.onClick = [this, i] { eng.clearLane (i); };
+            L.x.onClick = [this, i] { if (editTarget == i) editTarget = -1; eng.clearLane (i); };
             L.dn.onClick = [this, i] { eng.lanes[i].semis = jmax (-12, eng.lanes[i].semis - 1); repaint(); };
             L.up.onClick = [this, i] { eng.lanes[i].semis = jmin (12, eng.lanes[i].semis + 1); repaint(); };
             addAndMakeVisible (L.g); L.g.setSliderStyle (Slider::LinearHorizontal); L.g.setTextBoxStyle (Slider::TextBoxRight, false, 50, 18);
@@ -127,13 +145,23 @@ public:
         volS.setBounds (600, 670, 210, 26);
         pitchS.setBounds (870, 670, 190, 26);
         dragChip.setBounds (1076, 664, 148, 38);
+        {
+            auto w = waveRect().toNearestInt();
+            int bx = w.getRight() - 6;
+            for (Component* c : { (Component*) &clearMaskB, (Component*) &allMaskB, (Component*) &gridBox, (Component*) &maskB, (Component*) &editPrevB })
+            {
+                const int cw = c == &clearMaskB ? 104 : c == &allMaskB ? 66 : c == &gridBox ? 86 : c == &maskB ? 78 : 86;
+                bx -= cw; c->setBounds (bx, w.getY() + 4, cw, 18); bx -= 4;
+            }
+        }
         // treklar
-        const int lw = (designW - 248 - 3 * 10) / 4;
+        const int lw = (int) laneRect (0).getWidth();
         for (int i = 0; i < Engine::numLanes; ++i)
         {
             auto r = laneRect (i).toNearestInt();
             auto& L = lane[i];
             L.x.setBounds (r.getRight() - 30, r.getY() + 8, 22, 20);
+            L.mk.setBounds (r.getRight() - 140, r.getY() + 8, 50, 20);
             L.s.setBounds (r.getRight() - 58, r.getY() + 8, 24, 20);
             L.m.setBounds (r.getRight() - 86, r.getY() + 8, 24, 20);
             L.g.setBounds (r.getX() + 10, r.getBottom() - 34, lw - 96, 24);
@@ -194,9 +222,15 @@ private:
             auto& l = eng.lanes[i]; auto& L = lane[i];
             L.m.setToggleState (l.mute.load(), dontSendNotification); L.s.setToggleState (l.solo.load(), dontSendNotification);
             L.g.setValue (l.gainDb.load(), dontSendNotification);
-            for (Component* c : { (Component*) &L.m, (Component*) &L.s, (Component*) &L.x, (Component*) &L.g, (Component*) &L.dn, (Component*) &L.up }) c->setEnabled (l.has);
+            L.mk.setToggleState (l.maskOn.load(), dontSendNotification);
+            for (Component* c : { (Component*) &L.m, (Component*) &L.s, (Component*) &L.x, (Component*) &L.g, (Component*) &L.dn, (Component*) &L.up, (Component*) &L.mk }) c->setEnabled (l.has);
         }
         playB.setButtonText (eng.previewPlaying.load() ? U ("\xe2\x96\xa0  To'xtatish") : U ("\xe2\x96\xb6  Tinglash"));
+        if (editTarget >= 0 && ! eng.lanes[editTarget].has) editTarget = -1;
+        auto& t = target();
+        maskB.setToggleState (t.maskOn.load(), dontSendNotification); maskB.setButtonText (t.maskOn.load() ? U ("BELGI: ON") : U ("BELGI: OFF"));
+        gridBox.setSelectedId (t.segPerBeat.load(), dontSendNotification);
+        editPrevB.setVisible (editTarget >= 0);
     }
     void togglePlay()
     {
@@ -377,24 +411,71 @@ private:
     Rectangle<float> laneRect (int i) const
     {
         const float lw = (designW - 248 - 3 * 10) / 4.0f;
-        return { 232 + i * (lw + 10), 726, lw, 160 };
+        return { 232 + (i % 4) * (lw + 10), 726.0f + (i / 4) * 170.0f, lw, 160 };
+    }
+    Slot& target() { return eng.slot (editTarget); }
+    int segAt (Point<float> p)
+    {
+        auto& t = target(); const int n = t.segCount(); if (n <= 0) return -1;
+        const auto inner = waveInner();
+        return jlimit (0, n - 1, (int) ((p.x - inner.getX()) / inner.getWidth() * n));
+    }
+    Rectangle<float> waveInner() const { return waveRect().reduced (8, 0).withTrimmedTop (26).withTrimmedBottom (8); }
+    void mouseDown (const MouseEvent& e) override
+    {
+        const auto p = e.position;
+        if (waveInner().contains (p) && target().has && target().beats > 0)
+        {   // bo'lakni belgilash / belgini olib tashlash (sudrab bir nechtasini)
+            const int sg = segAt (p); if (sg < 0) return;
+            paintVal = target().mask[(size_t) sg].load() ? 0 : 1;
+            target().mask[(size_t) sg].store ((uint8_t) paintVal); lastSeg = sg;
+            if (! target().maskOn.load()) { target().maskOn = true; syncControls(); }
+            azgate::trackT ("loops_mask");
+            repaint(); return;
+        }
+        for (int i = 0; i < Engine::numLanes; ++i)
+            if (laneRect (i).contains (p) && eng.lanes[i].has) { editTarget = i; syncControls(); repaint(); return; }
+    }
+    void mouseDrag (const MouseEvent& e) override
+    {
+        if (paintVal < 0) return;
+        const int sg = segAt (e.position); if (sg < 0) return;
+        for (int k = jmin (sg, lastSeg); k <= jmax (sg, lastSeg); ++k) target().mask[(size_t) k].store ((uint8_t) paintVal);
+        lastSeg = sg; repaint();
+    }
+    void mouseUp (const MouseEvent&) override { paintVal = -1; }
+    // ro'yxatdan sudrab tashlash
+    bool isInterestedInDragSource (const SourceDetails& d) override { return d.description.toString().startsWith ("azloop:"); }
+    void itemDragMove (const SourceDetails& d) override { dropLane = -1; for (int i = 0; i < Engine::numLanes; ++i) if (laneRect (i).contains (d.localPosition.toFloat())) dropLane = i; repaint(); }
+    void itemDragExit (const SourceDetails&) override { dropLane = -1; repaint(); }
+    void itemDropped (const SourceDetails& d) override
+    {
+        const auto id = d.description.toString().fromFirstOccurrenceOf ("azloop:", false, false);
+        int ln = -1; for (int i = 0; i < Engine::numLanes; ++i) if (laneRect (i).contains (d.localPosition.toFloat())) ln = i;
+        dropLane = -1;
+        Item it; if (! eng.catalog->find (id, it)) return;
+        String err; if (! eng.addItemToLane (it, ln, err)) msg = err; else msg = {};
+        syncControls(); repaint();
+    }
+    var getDragSourceDescription (const SparseSet<int>& rows) override
+    {
+        if (rows.isEmpty() || ! isPositiveAndBelow (rows[0], (int) filtered.size())) return {};
+        return "azloop:" + filtered[(size_t) rows[0]].it.id;
     }
     void paintPlayer (Graphics& g)
     {
         auto wr = waveRect();
         g.setColour (Colour (0xff09080b)); g.fillRoundedRectangle (wr, 6);
         g.setColour (Colours::white.withAlpha (0.07f)); g.drawRoundedRectangle (wr.reduced (0.5f), 6, 1.0f);
-        if (! eng.preview.has) { caps (g, U ("LOOP TANLANG \xe2\x80\x94 RO'YXATDAN BOSING (IKKI MARTA: TREKKA)"), wr, 9.5f, az::dim2, Justification::centred); }
+        auto& T = target();
+        if (! T.has) { caps (g, U ("LOOP TANLANG \xe2\x80\x94 RO'YXATDAN BOSING (IKKI MARTA YOKI SUDRAB: TREKKA)"), wr, 9.5f, az::dim2, Justification::centred); }
         else
         {
-            if (wavePeaks.empty() || waveId != eng.preview.item.id + String (eng.preview.renderedBpm) + String (eng.preview.renderedSemis))
-            {
-                wavePeaks = eng.peaks (eng.preview, 600);
-                waveId = eng.preview.item.id + String (eng.preview.renderedBpm) + String (eng.preview.renderedSemis);
-            }
-            const auto inner = wr.reduced (8, 16);
+            const String wid = String (editTarget) + T.item.id + String (T.renderedBpm) + String (T.renderedSemis);
+            if (wavePeaks.empty() || waveId != wid) { wavePeaks = eng.peaks (T, 600); waveId = wid; }
+            const auto inner = waveInner();
             const int n = (int) wavePeaks.size() / 2;
-            const float pos = eng.previewPlaying.load() ? eng.previewPos.load() : -1.0f;
+            const float pos = editTarget < 0 ? (eng.previewPlaying.load() ? eng.previewPos.load() : -1.0f) : lanePos (editTarget);
             for (int i = 0; i < n; ++i)
             {
                 const float x = inner.getX() + inner.getWidth() * i / (float) jmax (1, n);
@@ -403,21 +484,38 @@ private:
                 g.setColour ((played ? Colour (0xff3ddcc8) : Colour (0xff3ddcc8).withAlpha (0.45f)));
                 g.fillRect (x, inner.getCentreY() - hi * inner.getHeight() * 0.5f, jmax (1.0f, inner.getWidth() / n - 0.4f), jmax (1.0f, (hi - lo) * inner.getHeight() * 0.5f));
             }
-            if (pos >= 0) { g.setColour (Colours::white); g.fillRect (inner.getX() + inner.getWidth() * pos - 1, wr.getY() + 4, 2.0f, wr.getHeight() - 8); }
-            // bars
-            if (eng.preview.beats > 0)
-                for (int b = 1; b < (int) eng.preview.beats; ++b)
+            // BELGILASH: bo'laklar
+            if (const int ns = T.segCount(); ns > 0)
+            {
+                const bool any = T.hasMask(), on = T.maskOn.load();
+                const float sw = inner.getWidth() / ns;
+                for (int k = 0; k < ns; ++k)
                 {
-                    const float x = inner.getX() + inner.getWidth() * b / (float) eng.preview.beats;
-                    g.setColour (Colours::white.withAlpha (b % 4 == 0 ? 0.14f : 0.05f)); g.drawVerticalLine ((int) x, wr.getY() + 2, wr.getY() + 10);
+                    auto sr = Rectangle<float> (inner.getX() + k * sw, inner.getY(), sw, inner.getHeight());
+                    const bool m = T.mask[(size_t) k].load();
+                    if (m)
+                    {
+                        g.setColour (Colours::white.withAlpha (on ? 0.10f : 0.04f)); g.fillRect (sr);
+                        // qo'shni belgilangan bo'laklar bitta ramka bo'lib ko'rinadi
+                        const bool lm = k > 0 && T.mask[(size_t) k - 1].load(), rm = k + 1 < ns && T.mask[(size_t) k + 1].load();
+                        g.setColour (Colours::white.withAlpha (on ? 0.95f : 0.35f));
+                        g.fillRect (sr.getX(), sr.getY(), sr.getWidth(), 2.0f); g.fillRect (sr.getX(), sr.getBottom() - 2, sr.getWidth(), 2.0f);
+                        if (! lm) g.fillRect (sr.getX(), sr.getY(), 2.0f, sr.getHeight());
+                        if (! rm) g.fillRect (sr.getRight() - 2, sr.getY(), 2.0f, sr.getHeight());
+                    }
+                    else if (any && on) { g.setColour (Colours::black.withAlpha (0.55f)); g.fillRect (sr); }
+                    if (k > 0) { g.setColour (Colours::white.withAlpha (k % (T.segPerBeat.load() * 4) == 0 ? 0.16f : k % T.segPerBeat.load() == 0 ? 0.07f : 0.025f)); g.drawVerticalLine ((int) sr.getX(), inner.getY(), inner.getBottom()); }
                 }
-            const auto& it = eng.preview.item;
-            String info = it.name;
+            }
+            if (pos >= 0) { g.setColour (Colours::white); g.fillRect (inner.getX() + inner.getWidth() * pos - 1, inner.getY() - 2, 2.0f, inner.getHeight() + 4); }
+            const auto& it = T.item;
+            String info = (editTarget >= 0 ? U ("TAHRIR: LOOP ") + String (editTarget + 1) + String::fromUTF8 ("  \xc2\xb7  ") : String()) + it.name;
             if (it.isLoop()) info << String::fromUTF8 ("  \xc2\xb7  ") << roundToInt (it.bpm) << String::fromUTF8 (" \xe2\x86\x92 ") << String (eng.curBpm.load(), 1) << " BPM";
-            if (const auto k = eng.keyNow (eng.preview); k.isNotEmpty()) info << String::fromUTF8 ("  \xc2\xb7  ") << k;
-            if (eng.preview.clip == nullptr) info << U ("  \xc2\xb7  yuklanmoqda...");
-            else if (eng.preview.busy) info << U ("  \xc2\xb7  tempoga moslanmoqda...");
-            label (g, info, wr.reduced (10, 3).withHeight (14), 9.5f, az::silver, Justification::topLeft, 600);
+            if (const auto k = eng.keyNow (T); k.isNotEmpty()) info << String::fromUTF8 ("  \xc2\xb7  ") << k;
+            if (T.clip == nullptr) info << U ("  \xc2\xb7  yuklanmoqda...");
+            else if (T.busy) info << U ("  \xc2\xb7  tempoga moslanmoqda...");
+            else if (it.isLoop()) info << U ("  \xc2\xb7  belgilash: to'lqin ustida bosing / sudrang");
+            label (g, info, wr.reduced (10, 4).withHeight (16), 9.5f, editTarget >= 0 ? Colour (0xff8ab4ff) : az::silver, Justification::centredLeft, 600);
         }
         caps (g, U ("HAJM"), { 560, 670, 40, 26 }, 8, az::dim);
         caps (g, "PITCH", { 826, 670, 44, 26 }, 8, az::dim);
@@ -434,7 +532,9 @@ private:
             g.setColour (col.withAlpha (l.has ? 0.5f : 0.12f)); g.drawRoundedRectangle (r.reduced (0.5f), 8, 1.0f);
             g.setColour (col.withAlpha (0.85f)); g.fillRoundedRectangle (r.getX() + 8, r.getY() + 10, 4, 16, 2);
             label (g, "LOOP " + String (i + 1), { r.getX() + 18, r.getY() + 8, 100, 20 }, 9, col, Justification::centredLeft, 800);
-            if (! l.has) { caps (g, U ("BO'SH"), r, 9, az::dim2, Justification::centred); continue; }
+            if (dropLane == i) { g.setColour (Colour (0xff3ddcc8).withAlpha (0.2f)); g.fillRoundedRectangle (r, 8); g.setColour (Colour (0xff3ddcc8)); g.drawRoundedRectangle (r.reduced (1), 8, 2.0f); }
+            if (editTarget == i) { g.setColour (Colour (0xff8ab4ff)); g.drawRoundedRectangle (r.reduced (0.5f), 8, 1.8f); }
+            if (! l.has) { caps (g, U ("BO'SH \xe2\x80\x94 LOOPNI SHU YERGA SUDRANG"), r, 8.5f, az::dim2, Justification::centred); continue; }
             label (g, l.item.name, { r.getX() + 10, r.getY() + 32, r.getWidth() - 20, 18 }, 11.5f, az::text, Justification::centredLeft, 600);
             String info;
             if (l.item.isLoop()) info << roundToInt (l.item.bpm) << String::fromUTF8 (" \xe2\x86\x92 ") << String (eng.curBpm.load(), 1) << " BPM";
@@ -450,6 +550,19 @@ private:
             const float db = Decibels::gainToDecibels (l.peak.load(), -60.0f);
             const float f = jlimit (0.0f, 1.0f, (db + 60.0f) / 63.0f);
             g.setColour (db > -0.3f ? az::red : db > -6.0f ? az::yellow : az::green); g.fillRoundedRectangle (m.withWidth (m.getWidth() * f), 3);
+            // belgilar mini-ko'rinishi
+            if (const int ns = l.segCount(); ns > 0 && l.hasMask())
+            {
+                auto mr = Rectangle<float> (r.getX() + 10, r.getY() + 88, r.getWidth() - 20, 8);
+                const float sw = mr.getWidth() / ns;
+                for (int k = 0; k < ns; ++k)
+                {
+                    g.setColour (l.mask[(size_t) k].load() ? Colours::white.withAlpha (l.maskOn.load() ? 0.85f : 0.3f) : Colours::white.withAlpha (0.06f));
+                    g.fillRect (mr.getX() + k * sw, mr.getY(), jmax (1.0f, sw - 0.5f), mr.getHeight());
+                }
+                const float lp = lanePos (i);
+                if (lp >= 0) { g.setColour (Colour (0xff3ddcc8)); g.fillRect (mr.getX() + mr.getWidth() * lp - 1, mr.getY() - 2, 2.0f, mr.getHeight() + 4); }
+            }
             // pitch
             label (g, (l.semis > 0 ? "+" : "") + String (l.semis) + " st", { r.getRight() - 56, r.getBottom() - 32, 26, 20 }, 9, az::silver, Justification::centred, 700);
             caps (g, U ("HAJM"), { r.getX() + 10, r.getBottom() - 50, 60, 12 }, 7.5f, az::dim2);
@@ -514,7 +627,17 @@ private:
         bool dragging = false;
     };
 
-    struct LaneCtl { TextButton m, s, x, dn, up; Slider g; };
+    struct LaneCtl { TextButton m, s, x, dn, up, mk; Slider g; };
+    float lanePos (int i) const
+    {   // trekning joriy pozitsiyasi (0..1) — transport bo'yicha
+        auto& l = eng.lanes[i];
+        if (! l.has || l.beats <= 0 || ! eng.playingNow.load()) return -1;
+        const double b = l.beats * eng.mulFor (l);
+        return (float) (std::fmod (jmax (0.0, eng.ppqNow.load()), b) / b);
+    }
+    int editTarget = -1, paintVal = -1, lastSeg = -1, dropLane = -1;
+    TextButton maskB, clearMaskB, allMaskB, editPrevB;
+    ComboBox gridBox;
 
     Engine& eng;
     az::AzBeatPlugin& plugin;

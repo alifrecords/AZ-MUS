@@ -23,6 +23,7 @@
 #include "AzTransport.h"
 #include "AzLoopsUI.h"
 #include "Az4000UI.h"
+#include "AzAutomation.h"
 
 namespace azplug
 {
@@ -62,6 +63,111 @@ public:
         if (! any) plugin->loadDefaultKit (true);
         edit.getUndoManager().clearUndoHistory();
         midi.messages.reserve (2048);
+        buildAutomation();
+        automation.start();
+    }
+    // ---- DAW avtomatizatsiyasi: BEAT, SYNTH, DJ, AZ-LOOPS, AZ-4000 boshqaruvlari host parametrlari sifatida
+    void buildAutomation()
+    {
+        using azauto::Def;
+        std::vector<Def> d;
+        auto two = [] (int i) { return juce::String (i + 1).paddedLeft ('0', 2); };
+        auto stF = [this] (const char* k, double def) { return [this, k, def] { return plugin ? (float) (double) plugin->state.getProperty (k, def) : (float) def; }; };
+        auto stS = [this] (const char* k) { return [this, k] (float v) { if (plugin) plugin->state.setProperty (k, (double) v, nullptr); }; };
+        auto stB = [this] (const char* k) { return [this, k] (float v) { if (plugin) plugin->state.setProperty (k, v > 0.5f, nullptr); }; };
+        // ---------- BEAT
+        d.push_back ({ "beat_master", "BEAT Master", -60, 6, 0, 0, stF ("master", 0.0), stS ("master"), 0, "dB" });
+        d.push_back ({ "beat_swing", "BEAT Swing", 0, 0.75f, 0, 0, stF ("swing", 0.0), stS ("swing") });
+        d.push_back ({ "beat_groove", "BEAT Groove", 0, 1, 0, 0, stF ("groove", 0.0), stS ("groove") });
+        d.push_back ({ "beat_simplify", "BEAT Simplify", 0, 1, 0, 0, stF ("simplify", 0.0), stS ("simplify") });
+        d.push_back ({ "beat_width", "BEAT Imager Width", 0, 2, 1, 0, stF ("mWidth", 1.0), stS ("mWidth") });
+        d.push_back ({ "beat_bassmono", "BEAT Bass Mono", 0, 1, 0, 1, [this] { return plugin && (bool) plugin->state.getProperty ("mBassMono", false) ? 1.0f : 0.0f; }, stB ("mBassMono") });
+        d.push_back ({ "beat_fxret", "BEAT FX Return", -60, 6, -6, 0, stF ("fxReturn", -6.0), stS ("fxReturn"), 0, "dB" });
+        static const char* busK[] = { "bus1", "bus2", "bus3", "bus4" };
+        for (int b = 0; b < beat::numBuses; ++b) d.push_back ({ "beat_bus" + juce::String (b + 1), "BEAT Bus " + juce::String (b + 1), -60, 6, 0, 0, stF (busK[b], 0.0), stS (busK[b]), 0, "dB" });
+        for (int i = 0; i < beat::numPads; ++i)
+        {
+            auto pf = [this, i] (const char* k, double def) { return [this, i, k, def] { return plugin ? (float) (double) plugin->pad (i).getProperty (k, def) : (float) def; }; };
+            auto ps = [this, i] (const char* k) { return [this, i, k] (float v) { if (plugin) plugin->pad (i).setProperty (k, (double) v, nullptr); }; };
+            auto pb = [this, i] (const char* k) { return [this, i, k] (float v) { if (plugin) plugin->pad (i).setProperty (k, v > 0.5f, nullptr); }; };
+            auto pg = [this, i] (const char* k) { return [this, i, k] { return plugin && (bool) plugin->pad (i).getProperty (k, false) ? 1.0f : 0.0f; }; };
+            const auto n = "Pad " + two (i) + " ";
+            d.push_back ({ "pad" + two (i) + "_gain", n + "Gain", -40, 12, 0, 0, pf ("gain", 0.0), ps ("gain"), 0, "dB" });
+            d.push_back ({ "pad" + two (i) + "_pan", n + "Pan", -1, 1, 0, 0, pf ("pan", 0.0), ps ("pan") });
+            d.push_back ({ "pad" + two (i) + "_tune", n + "Tune", -24, 24, 0, 0, pf ("tune", 0.0), ps ("tune"), 0, "st" });
+            d.push_back ({ "pad" + two (i) + "_cut", n + "Filter Cutoff", 20, 20000, 20000, 0, pf ("f_cut", 20000.0), ps ("f_cut"), 1000, "Hz" });
+            d.push_back ({ "pad" + two (i) + "_mute", n + "Mute", 0, 1, 0, 1, pg ("mute"), pb ("mute") });
+            d.push_back ({ "pad" + two (i) + "_solo", n + "Solo", 0, 1, 0, 1, pg ("solo"), pb ("solo") });
+            d.push_back ({ "pad" + two (i) + "_apon", n + "Auto-Pan", 0, 1, 0, 1, pg ("ap_on"), pb ("ap_on") });
+            d.push_back ({ "pad" + two (i) + "_apdepth", n + "Auto-Pan Depth", 0, 100, 70, 0, pf ("ap_depth", 70.0), ps ("ap_depth"), 0, "%" });
+        }
+        // ---------- SYNTH (16 trek)
+        for (int l = 0; l < synth::maxLayers; ++l)
+        {
+            // mavjud bo'lmagan trek yaratilmaydi (faqat ochilgan treklar boshqariladi)
+            auto layer = [this, l]
+            {
+                if (plugin == nullptr || l >= plugin->synthTrackCount()) return juce::ValueTree();
+                for (auto c : plugin->synthTree()) if (c.hasType (AzBeatPlugin::SLAYER) && (int) c["idx"] == l) return c;
+                return juce::ValueTree();
+            };
+            auto lf = [layer] (const char* k, double def) { return [layer, k, def] { auto c = layer(); return c.isValid() ? (float) (double) c.getProperty (k, def) : (float) def; }; };
+            auto ls = [layer] (const char* k) { return [layer, k] (float v) { auto c = layer(); if (c.isValid()) c.setProperty (k, (double) v, nullptr); }; };
+            auto lb = [layer] (const char* k) { return [layer, k] (float v) { auto c = layer(); if (c.isValid()) c.setProperty (k, v > 0.5f, nullptr); }; };
+            auto lg = [layer] (const char* k) { return [layer, k] { auto c = layer(); return c.isValid() && (bool) c.getProperty (k, false) ? 1.0f : 0.0f; }; };
+            const auto n = "SYNTH " + two (l) + " ";
+            d.push_back ({ "syn" + two (l) + "_level", n + "Level", -60, 12, 0, 0, lf ("level", 0.0), ls ("level"), 0, "dB" });
+            d.push_back ({ "syn" + two (l) + "_cut", n + "Cutoff", 20, 20000, 14000, 0, lf ("cutoff", 14000.0), ls ("cutoff"), 1000, "Hz" });
+            d.push_back ({ "syn" + two (l) + "_mute", n + "Mute", 0, 1, 0, 1, lg ("mute"), lb ("mute") });
+            d.push_back ({ "syn" + two (l) + "_solo", n + "Solo", 0, 1, 0, 1, lg ("solo"), lb ("solo") });
+        }
+        // ---------- DJ
+        d.push_back ({ "dj_xfader", "DJ Crossfader", -1, 1, 0, 0, [this] { return dj.xfader.load(); }, [this] (float v) { dj.xfader = v; dj.everUsed = true; } });
+        d.push_back ({ "dj_master", "DJ Master", 0, 1.2f, 0.85f, 0, [this] { return dj.masterLevel.load(); }, [this] (float v) { dj.masterLevel = v; } });
+        d.push_back ({ "dj_fxon", "DJ Beat FX On", 0, 1, 0, 1, [this] { return dj.fxOn.load() ? 1.0f : 0.0f; }, [this] (float v) { dj.fxOn = v > 0.5f; } });
+        d.push_back ({ "dj_fxdepth", "DJ Beat FX Depth", 0, 1, 0.5f, 0, [this] { return dj.fxDepth.load(); }, [this] (float v) { dj.fxDepth = v; } });
+        static const char* chN[] = { "A", "BEAT", "B" };
+        for (int c = 0; c < azdj::numCh; ++c)
+        {
+            auto& C = dj.ch[c]; const juce::String n = juce::String ("DJ ") + chN[c % 3] + " ", id = juce::String ("dj_") + juce::String (chN[c % 3]).toLowerCase() + "_";
+            d.push_back ({ id + "trim", n + "Trim", -12, 12, 0, 0, [&C] { return C.trim.load(); }, [&C] (float v) { C.trim = v; }, 0, "dB" });
+            d.push_back ({ id + "hi", n + "EQ Hi", -26, 6, 0, 0, [&C] { return C.hi.load(); }, [this, &C] (float v) { C.hi = v; dj.everUsed = true; }, 0, "dB" });
+            d.push_back ({ id + "mid", n + "EQ Mid", -26, 6, 0, 0, [&C] { return C.mid.load(); }, [this, &C] (float v) { C.mid = v; dj.everUsed = true; }, 0, "dB" });
+            d.push_back ({ id + "lo", n + "EQ Low", -26, 6, 0, 0, [&C] { return C.lo.load(); }, [this, &C] (float v) { C.lo = v; dj.everUsed = true; }, 0, "dB" });
+            d.push_back ({ id + "color", n + "Color FX", -1, 1, 0, 0, [&C] { return C.color.load(); }, [this, &C] (float v) { C.color = v; dj.everUsed = true; } });
+            d.push_back ({ id + "fader", n + "Fader", 0, 1, 1, 0, [&C] { return C.fader.load(); }, [this, &C] (float v) { C.fader = v; dj.everUsed = true; } });
+        }
+        for (int k = 0; k < azdj::numDecks; ++k)
+        {
+            auto& D = dj.deck[k]; const juce::String n = k == 0 ? "DJ Deck A " : "DJ Deck B ";
+            d.push_back ({ k == 0 ? "dj_deck_a_tempo" : "dj_deck_b_tempo", n + "Tempo", -1, 1, 0, 0, [&D] { return D.tempo.load(); }, [&D] (float v) { D.tempo = v; } });
+        }
+        // ---------- AZ-LOOPS
+        d.push_back ({ "loops_master", "AZ-LOOPS Master", -30, 6, 0, 0, [this] { return loops.masterDb.load(); }, [this] (float v) { loops.masterDb = v; }, 0, "dB" });
+        for (int i = 0; i < azloops::Engine::numLanes; ++i)
+        {
+            auto& L = loops.lanes[i]; const auto n = "AZ-LOOPS " + juce::String (i + 1) + " ", id = "loop" + juce::String (i + 1) + "_";
+            d.push_back ({ id + "gain", n + "Gain", -30, 6, 0, 0, [&L] { return L.gainDb.load(); }, [&L] (float v) { L.gainDb = v; }, 0, "dB" });
+            d.push_back ({ id + "mute", n + "Mute", 0, 1, 0, 1, [&L] { return L.mute.load() ? 1.0f : 0.0f; }, [&L] (float v) { L.mute = v > 0.5f; } });
+            d.push_back ({ id + "solo", n + "Solo", 0, 1, 0, 1, [&L] { return L.solo.load() ? 1.0f : 0.0f; }, [&L] (float v) { L.solo = v > 0.5f; } });
+            d.push_back ({ id + "mask", n + "Belgi (mask)", 0, 1, 1, 1, [&L] { return L.maskOn.load() ? 1.0f : 0.0f; }, [&L] (float v) { L.maskOn = v > 0.5f; } });
+        }
+        // ---------- AZ-4000
+        auto mf = [this] (std::function<float (const az4000::Params&)> g) { return [this, g] { return g (mst.params()); }; };
+        auto ms = [this] (std::function<void (az4000::Params&, float)> f) { return [this, f] (float v) { auto p = mst.params(); f (p, v); mst.setParams (p); }; };
+        d.push_back ({ "az4000_on", "AZ-4000 On", 0, 1, 0, 1, mf ([] (const az4000::Params& p) { return p.on ? 1.0f : 0.0f; }),
+                       [this] (float v) { auto p = mst.params(); p.on = v > 0.5f; mst.setParams (p); juce::MessageManager::callAsync ([this] { updateLatency(); }); } });
+        d.push_back ({ "az4000_thr", "AZ-4000 Threshold", -24, 0, -6, 0, mf ([] (const az4000::Params& p) { return p.threshold; }), ms ([] (az4000::Params& p, float v) { p.threshold = v; }), 0, "dB" });
+        d.push_back ({ "az4000_ceil", "AZ-4000 Ceiling", -3, 0, -0.3f, 0, mf ([] (const az4000::Params& p) { return p.ceiling; }), ms ([] (az4000::Params& p, float v) { p.ceiling = v; }), 0, "dB" });
+        d.push_back ({ "az4000_knee", "AZ-4000 Knee", 0, 10, 0, 0, mf ([] (const az4000::Params& p) { return p.knee; }), ms ([] (az4000::Params& p, float v) { p.knee = v; }), 0, "dB" });
+        d.push_back ({ "az4000_rel", "AZ-4000 Release", 1, 1000, 60, 0, mf ([] (const az4000::Params& p) { return p.release; }), ms ([] (az4000::Params& p, float v) { p.release = v; }), 80, "ms" });
+        for (int b = 0; b < 4; ++b)
+        {
+            const auto n = "AZ-4000 Band " + juce::String (b + 1) + " ", id = "az4000_b" + juce::String (b + 1) + "_";
+            d.push_back ({ id + "gain", n + "Gain", -12, 12, 0, 0, mf ([b] (const az4000::Params& p) { return p.band[b].gain; }), ms ([b] (az4000::Params& p, float v) { p.band[b].gain = v; }), 0, "dB" });
+            d.push_back ({ id + "thr", n + "Threshold", -60, 0, -18, 0, mf ([b] (const az4000::Params& p) { return p.band[b].thr; }), ms ([b] (az4000::Params& p, float v) { p.band[b].thr = v; }), 0, "dB" });
+        }
+        automation.build (*this, std::move (d));
     }
     ~AzBeatProcessor() override { plugin.reset(); }
 
@@ -261,6 +367,7 @@ public:
                     p->plugin->restorePluginStateFromValueTree (v); p->edit.getUndoManager().clearUndoHistory();
                     if (djState.isValid()) p->dj.restoreState (djState);
                     if (crate.isValid()) p->djCrate = crate;
+                    p->automation.resync();       // host parametrlari yuklangan loyihaga tenglanadi
                     p->stateVersion++;
                 }
             });
@@ -273,6 +380,7 @@ public:
     azdj::Engine dj;                 // AZ DJ dvigateli
     azloops::Engine loops;           // AZ-LOOPS
     az4000::Processor mst;           // MASTER: AZ-4000
+    azauto::Binder automation;       // DAW avtomatizatsiyasi
     void updateLatency() { setLatencySamples (mst.params().on ? mst.latency() : 0); }
     juce::String loopsUsage() const
     {
@@ -596,6 +704,7 @@ private:
         {
             synthView = std::make_unique<az::SynthEditor> (*proc.plugin);
             synthView->onBeatChanged = [this] { if (content) content->refresh(); };
+            synthView->onOpenLoops = [this] { showTab (3); };
             stage().addChildComponent (*synthView);
             azgate::track ("synth_open");
         }
@@ -694,6 +803,16 @@ private:
         proc.clickBpb = beatsPerBar();
        #endif
         if (const int v = proc.stateVersion.load(); v != lastVersion) { lastVersion = v; buildContent(); if (djView) djView->refreshAll(); if (masterPanel) masterPanel->refresh(); showTab (currentTab()); }   // DAW loyihasi yuklandi
+        if (const int at = proc.automation.hostTick.load(); at != lastAutoTick && juce::Time::getMillisecondCounter() - lastAutoRefresh > 100)
+        {   // DAW avtomatizatsiyasi (READ) qiymatlarni o'zgartirdi — ko'rinib turgan bo'lim yangilanadi
+            lastAutoTick = at; lastAutoRefresh = juce::Time::getMillisecondCounter();
+            const int t = currentTab();
+            if (content && (t == 0 || t == 1)) content->refresh();
+            if (t == 1 && synthView) synthView->refreshAll();
+            if (t == 2 && djView) djView->refreshAll();
+            if (t == 3 && loopsView) loopsView->refreshAll();
+            if (masterPanel) masterPanel->refresh();
+        }
         repaint (statusR);
         if (toastL.isVisible() && juce::Time::getMillisecondCounter() > toastUntil) toastL.setVisible (false);
     }
@@ -812,6 +931,7 @@ private:
     std::unique_ptr<azdj::DJView> djView;
     std::unique_ptr<azloops::LoopsView> loopsView;
     std::unique_ptr<az4000::Panel> masterPanel;
+    int lastAutoTick = 0; juce::uint32 lastAutoRefresh = 0;
     std::unique_ptr<AzAccountOverlay> account;
     juce::Label toastL; juce::uint32 toastUntil = 0;
     juce::Rectangle<int> statusR;

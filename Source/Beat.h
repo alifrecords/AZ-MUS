@@ -43,6 +43,10 @@ enum Lane { laneCut = 0, laneRes, lanePitch, lanePan, laneGate, laneLate, laneFx
 inline const juce::Identifier PAD ("PAD");
 inline const char* rateNames[] = { "1/16", "1/8", "1/32", "1/16T", "1/8T" };
 constexpr int numRates = 5;
+// AUTO-PAN: tempo bilan sinxron chap-o'ng tebranish (zarblarda)
+inline const char* apRateNames[] = { "4 takt", "2 takt", "1 takt", "1/2", "1/4", "1/8", "1/16", "1/4T", "1/8T" };
+inline const double apRateBeats[] = { 16, 8, 4, 2, 1, 0.5, 0.25, 2.0 / 3.0, 1.0 / 3.0 };
+constexpr int numApRates = 9;
 inline double rateBeats (int r) { return r == 1 ? 0.5 : r == 2 ? 0.125 : r == 3 ? 0.25 * 2.0 / 3.0 : r == 4 ? 1.0 / 3.0 : 0.25; }
 
 // ---------------------------------------------------------------- metrlar (o'lchov): kataklar soni, guruhlar, sanoq
@@ -102,6 +106,7 @@ struct PadRT
     float gain = 1, pan = 0, tune = 0, start = 0, end = 1, attackMs = 0, decayMs = 30, delayMs = 0;
     float holdMs = 0, envDecMs = 0, sustain = 1;   // Battery amp envelope: Attack - Hold - Decay - Sustain (Release = decayMs, bo'lak oxirida)
     bool reverse = false, mute = false, solo = false; int choke = 0;
+    float apDepth = 0; double apRate = 1; int apShape = 0;                     // AUTO-PAN (0 = o'chiq)
     // Battery: pitch envelope va filtr/EQ, chiqish shinasi
     float peAmt = 0, peD1 = 60, peBrk = 0.3f, peD2 = 300;
     int fType = 0, fSlope = 1; float fCut = 20000, fRes = 0.1f, fGain = 0;   // fType: 0 o'chiq, 1 LP, 2 HP, 3 BP; fSlope: 0=1P,1=2P,2=4P
@@ -562,6 +567,12 @@ public:
             }
         }
         else if (! fc.isPlaying) playStep = -1;
+        {   // AUTO-PAN fazasi: transport yurayotganda takt boshiga bog'liq, to'xtaganda erkin
+            const double bpm = bpmCache.load();
+            apInc = bpm / 60.0 / outRate;
+            apBeat0 = fc.isPlaying ? fc.editTime.getStart().inSeconds() * bpm / 60.0 : apFree;
+            apFree += n * apInc;
+        }
         runSynth (fc, n);
         render (*sn, out, s0, n);
     }
@@ -1299,6 +1310,9 @@ private:
             p.peAmt = (float) num ("pe_amt", 0); p.peD1 = (float) num ("pe_d1", 60); p.peBrk = (float) num ("pe_brk", 0.3); p.peD2 = (float) num ("pe_d2", 300);
             p.fType = (int) num ("f_type", 0); p.fSlope = (int) num ("f_slope", 1); p.fCut = (float) num ("f_cut", 20000); p.fRes = (float) num ("f_res", 0.1); p.fGain = (float) num ("f_gain", 0);
             p.bus = juce::jlimit (0, beat::numBuses, (int) num ("bus", 0));
+            p.apDepth = (bool) v.getProperty ("ap_on", false) ? (float) juce::jlimit (0.0, 1.0, num ("ap_depth", 70) / 100.0) : 0.0f;
+            p.apRate = beat::apRateBeats[juce::jlimit (0, beat::numApRates - 1, (int) num ("ap_rate", 4))];
+            p.apShape = (int) num ("ap_shape", 0);
             p.kick = isKickPad (i);
         }
         rebuildSynth (*s);
@@ -1452,6 +1466,7 @@ private:
     {
         bool active = false, releasing = false;
         int pad = 0, delay = 0; double pos = 0, inc = 1, a = 0, b = 0; float gl = 1, gr = 1, env = 0, atkInc = 1, relInc = 0.01f;
+        float g0 = 1, basePan = 0, apDepth = 0; double apRate = 1; int apShape = 0;   // AUTO-PAN
         int decayLen = 0; bool reverse = false;
         double ahdA = 0, ahdH = 0, ahdD = 0; float sus = 1;   // amp envelope (namunalar, chiqish tezligida)
         // pitch envelope
@@ -1484,6 +1499,7 @@ private:
         const float pan = juce::jlimit (-1.0f, 1.0f, pd.pan + (lane (beat::lanePan) - 64) / 64.0f);
         v->gl = g * std::cos ((pan + 1) * juce::MathConstants<float>::pi * 0.25f) * 1.4142f;
         v->gr = g * std::sin ((pan + 1) * juce::MathConstants<float>::pi * 0.25f) * 1.4142f;
+        v->g0 = g; v->basePan = pan; v->apDepth = pd.apDepth; v->apRate = juce::jmax (0.05, pd.apRate); v->apShape = pd.apShape;
         v->atkInc = pd.attackMs > 0.1f ? 1.0f / (pd.attackMs * 0.001f * (float) outRate) : 1.0f;
         v->env = pd.attackMs > 0.1f ? 0.0f : 1.0f;
         v->decayLen = (int) (pd.decayMs * 0.001 * outRate * v->inc);
@@ -1562,6 +1578,16 @@ private:
                     if (t > 0) ahd = v.ahdD > 1 && t < v.ahdD ? 1.0f - (1.0f - v.sus) * (float) (t / v.ahdD) : v.sus;
                 }
                 const float g = v.env * fade * ahd;
+                if (v.apDepth > 0.001f && ((i - juce::jmax (0, v.delay)) & 31) == 0)
+                {   // AUTO-PAN: tempo bilan sinxron (takt boshiga bog'langan) chap-o'ng tebranish
+                    const double ph = std::fmod (apBeat0 + i * apInc, v.apRate) / v.apRate;
+                    const float lfo = v.apShape == 1 ? (float) (1.0 - 4.0 * std::abs (ph - 0.5))                  // uchburchak
+                                    : v.apShape == 2 ? (ph < 0.5 ? 1.0f : -1.0f)                                    // kvadrat (ping-pong)
+                                                     : (float) std::sin (ph * juce::MathConstants<double>::twoPi);  // sinus
+                    const float pp = juce::jlimit (-1.0f, 1.0f, v.basePan + v.apDepth * lfo);
+                    v.gl = v.g0 * std::cos ((pp + 1) * juce::MathConstants<float>::pi * 0.25f) * 1.4142f;
+                    v.gr = v.g0 * std::sin ((pp + 1) * juce::MathConstants<float>::pi * 0.25f) * 1.4142f;
+                }
                 const float ol = xl * v.gl * g, orr = xr * v.gr * g;
                 L[i] += ol; R[i] += orr;
                 vpk = juce::jmax (vpk, std::abs (ol), std::abs (orr));
@@ -1648,6 +1674,7 @@ private:
     std::shared_ptr<const beat::Snapshot> snap; juce::SpinLock snapLock;
     std::atomic<double> bpmCache { 120.0 };
     double outRate = 48000; bool dirty = false;
+    double apBeat0 = 0, apInc = 0, apFree = 0;      // AUTO-PAN fazasi (audio oqimi)
     juce::AbstractFifo uiFifo { 64 }; std::array<int, 64> uiQueue {};
     synth::Engine synthEng; std::shared_ptr<const synth::Snap> synthSnap; bool synthWasPlaying = false;
     juce::AbstractFifo synthFifo { 64 }; std::array<int, 64> synthQueue {};
@@ -1722,6 +1749,28 @@ public:
         muteB.onClick = [this] { azgate::track ("mute_solo"); plugin.pad (sel).setProperty ("mute", muteB.getToggleState(), plugin.um()); repaint(); };
         soloB.onClick = [this] { azgate::track ("mute_solo"); plugin.pad (sel).setProperty ("solo", soloB.getToggleState(), plugin.um()); repaint(); };
         chokeBox.onChange = [this] { plugin.pad (sel).setProperty ("choke", chokeBox.getSelectedId() - 1, plugin.um()); };
+        // AUTO-PAN: tanlangan pad tempo bilan sinxron chap-o'ng yuradi
+        addAndMakeVisible (autoPanB); autoPanB.setButtonText ("AUTO-PAN"); autoPanB.setClickingTogglesState (true);
+        autoPanB.getProperties().set ("radius", 5.0f); autoPanB.setWantsKeyboardFocus (false);
+        autoPanB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4ad6ff)); autoPanB.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff101012));
+        autoPanB.setTooltip (U ("AUTO-PAN: pad ovozi tempo bilan sinxron chap-o'ng yuradi (tezlik, shakl va chuqurlik yonida)"));
+        autoPanB.onClick = [this] { azgate::track ("autopan"); plugin.pad (sel).setProperty ("ap_on", autoPanB.getToggleState(), plugin.um()); repaint(); };
+        addAndMakeVisible (apRateBox);
+        for (int i = 0; i < beat::numApRates; ++i) apRateBox.addItem (U (beat::apRateNames[i]), i + 1);
+        apRateBox.addSeparator();
+        apRateBox.addItem (U ("Shakl: sinus"), 101); apRateBox.addItem (U ("Shakl: uchburchak"), 102); apRateBox.addItem (U ("Shakl: ping-pong"), 103);
+        apRateBox.setTooltip (U ("AUTO-PAN tezligi (zarb / takt bo'yicha) va shakli"));
+        apRateBox.onChange = [this]
+        {
+            const int id = apRateBox.getSelectedId(); auto v = plugin.pad (sel);
+            if (id > 100) v.setProperty ("ap_shape", id - 101, plugin.um()); else if (id > 0) v.setProperty ("ap_rate", id - 1, plugin.um());
+            refresh();
+        };
+        addAndMakeVisible (apDepthS); apDepthS.setSliderStyle (juce::Slider::LinearBar); apDepthS.setRange (0, 100, 1);
+        apDepthS.setTextValueSuffix (U ("% chuqurlik")); apDepthS.setDoubleClickReturnValue (true, 70);
+        apDepthS.setColour (juce::Slider::trackColourId, juce::Colour (0xff4ad6ff).withAlpha (0.35f));
+        apDepthS.setTooltip (U ("AUTO-PAN chuqurligi: 100% = to'liq chapdan to'liq o'ngga"));
+        apDepthS.onValueChange = [this] { plugin.pad (sel).setProperty ("ap_depth", apDepthS.getValue(), plugin.um()); };
         seqB.onClick = [this] { plugin.state.setProperty ("seqOn", seqB.getToggleState(), plugin.um()); };
         lenBox.onChange = [this] { plugin.setMeter ((int) plugin.state.getProperty ("meter", 0), lenBox.getSelectedId(), plugin.um()); refresh(); };
         rateBox.onChange = [this] { plugin.state.setProperty ("rate", rateBox.getSelectedId() - 1, plugin.um()); };
@@ -1892,6 +1941,14 @@ public:
         revB.setToggleState (v["reverse"], juce::dontSendNotification); syncB.setToggleState (v["sync"], juce::dontSendNotification);
         muteB.setToggleState (v["mute"], juce::dontSendNotification); soloB.setToggleState (v["solo"], juce::dontSendNotification);
         chokeBox.setSelectedId ((int) v["choke"] + 1, juce::dontSendNotification);
+        autoPanB.setToggleState ((bool) v.getProperty ("ap_on", false), juce::dontSendNotification);
+        apRateBox.setSelectedId ((int) v.getProperty ("ap_rate", 4) + 1, juce::dontSendNotification);
+        {
+            static const char* sh[] = { "sinus", "uchburchak", "ping-pong" };
+            apRateBox.setText (U (beat::apRateNames[juce::jlimit (0, beat::numApRates - 1, (int) v.getProperty ("ap_rate", 4))]) + juce::String::fromUTF8 (" \xc2\xb7 ")
+                               + U (sh[juce::jlimit (0, 2, (int) v.getProperty ("ap_shape", 0))]), juce::dontSendNotification);
+        }
+        apDepthS.setValue ((double) v.getProperty ("ap_depth", 70), juce::dontSendNotification);
         seqB.setToggleState (plugin.state["seqOn"], juce::dontSendNotification);
         lenBox.setSelectedId (juce::jlimit (1, 4, plugin.bars()), juce::dontSendNotification);
         refreshDrumSeq();
@@ -1989,7 +2046,9 @@ private:
         x = 620;
         loadSmpB.setBounds (x, 568, 90, 26); revB.setBounds (x + 96, 568, 80, 26); syncB.setBounds (x + 182, 568, 62, 26);
         chokeBox.setBounds (x + 250, 568, 96, 26); muteB.setBounds (x + 352, 568, 30, 26); soloB.setBounds (x + 386, 568, 30, 26);
+        autoPanB.setBounds (x + 422, 568, 86, 26); apRateBox.setBounds (x + 512, 568, getWidth() - (x + 512) - 16, 26);
         normB.setBounds (x, 600, 120, 24); busBox.setBounds (x + 126, 600, 120, 24);
+        apDepthS.setBounds (x + 422, 600, getWidth() - (x + 422) - 16, 24);
         prevB.setBounds (16, 456, 26, 18); nextB.setBounds (46, 456, 26, 18);
         // Mikser: pad faderlari + Bus 1-4, FX, Master
         for (int p = 0; p < beat::numPads; ++p) padF[p].setBounds (stripFader (p).toNearestInt());
@@ -3095,8 +3154,9 @@ private:
     }
     AzBeatPlugin& plugin; int sel = 0, dragMode = 0, dragP = 0, dragS = 0, dragVel = 100, lastStep = -2, dropHint = -1; bool paintOn = true;
     juce::uint32 lastHitPaint = 0; int ticks = 0;
-    juce::TextButton loadKitB, saveKitB, defaultB, sliceB, toMidiB, seqB, clearB, humanB, loadSmpB, revB, syncB, muteB, soloB;
-    juce::ComboBox lenBox, rateBox, chokeBox;
+    juce::TextButton loadKitB, saveKitB, defaultB, sliceB, toMidiB, seqB, clearB, humanB, loadSmpB, revB, syncB, muteB, soloB, autoPanB;
+    juce::ComboBox lenBox, rateBox, chokeBox, apRateBox;
+    juce::Slider apDepthS;
     // Ctrl+g'ildirak — oyna zoomi uchun: knob/fader qiymatini o'zgartirmaydi
     struct WSlider : juce::Slider
     {

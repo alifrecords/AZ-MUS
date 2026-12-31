@@ -842,6 +842,7 @@ private:
     int waveDrag = -1;   // 0 start, 1 end, 2 fade in, 3 fade out
 public:
     std::function<void()> onBeatChanged;   // janr beat'ni o'zgartirganda (AZ BEAT oynasini yangilash)
+    std::function<void()> onOpenLoops;     // "+ Yangi trek" -> AZ-LOOPS kutubxonasidan loop treki (AZ BEAT plaginida)
 private:
     juce::TextButton genB, prevB, nextB, songB, onB, autoKeyB, addTrackB, srcB[3], sampleB, vstB, vstWinB, hInB, hOutB, vInB, vOutB, bigB;
     juce::OwnedArray<juce::TextButton> genreB, muteB, soloB, menuB, altB;
@@ -1128,9 +1129,15 @@ private:
         m.addSeparator();
         m.addItem (20, juce::String::fromUTF8 ("Audio sample'lardan (bir nechta fayl)\xe2\x80\xa6"));
         m.addItem (21, juce::String::fromUTF8 ("VST instrument bilan\xe2\x80\xa6"));
+        if (onOpenLoops)
+        {
+            m.addSeparator();
+            m.addItem (22, juce::String::fromUTF8 ("AZ-LOOPS: kutubxonadan loop / percussion treki\xe2\x80\xa6"));
+        }
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addTrackB), [this] (int r)
         {
             if (r <= 0) return;
+            if (r == 22) { if (onOpenLoops) onOpenLoops(); return; }
             if (! azgate::allow ("synth_tracks")) { repaint(); return; }
             if (r == 20) { chooseSample (-1, true); return; }
             const int role = r == 9 || r == 21 ? -1 : r - 10;

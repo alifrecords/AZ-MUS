@@ -428,14 +428,31 @@ struct Slot
     std::atomic<bool> mute { false }, solo { false };
     float cur = 0.0f;           // silliq hajm
     double pos = 0;             // erkin aylanish pozitsiyasi (preview)
+    // BELGILASH (maska): loop bo'laklari — belgilanganlari chaladi, qolgani jim (tempo / takt sinxroni saqlanadi)
+    static constexpr int maxSeg = 256;
+    std::array<std::atomic<uint8_t>, maxSeg> mask {};
+    std::atomic<int> segPerBeat { 4 };          // 1 = 1/4, 2 = 1/8, 4 = 1/16
+    std::atomic<bool> maskOn { true };
+    float mg = 1.0f;                            // maska uchun silliq o'tish (chertmasin)
+    int segCount() const { return beats <= 0 ? 0 : juce::jlimit (1, maxSeg, (int) std::round (beats * segPerBeat.load())); }
+    bool hasMask() const { const int n = segCount(); for (int i = 0; i < n; ++i) if (mask[(size_t) i].load (std::memory_order_relaxed)) return true; return false; }
+    void clearMask() { for (auto& m : mask) m.store (0); }
+    void copyMaskFrom (const Slot& o)
+    {
+        for (int i = 0; i < maxSeg; ++i) mask[(size_t) i].store (o.mask[(size_t) i].load());
+        segPerBeat = o.segPerBeat.load(); maskOn = o.maskOn.load();
+    }
+    juce::String maskString() const { juce::String r; const int n = segCount(); for (int i = 0; i < n; ++i) r << (mask[(size_t) i].load() ? '1' : '0'); return r; }
+    void maskFromString (const juce::String& m) { clearMask(); for (int i = 0; i < juce::jmin (maxSeg, m.length()); ++i) mask[(size_t) i].store (m[i] == '1' ? 1 : 0); }
 };
 
 class Engine : private Timer, private ChangeListener
 {
 public:
-    static constexpr int numLanes = 4;
+    static constexpr int numLanes = 8;
     SharedResourcePointer<Catalog> catalog;
     Slot preview, lanes[numLanes];
+    Slot& slot (int i) { return i < 0 ? preview : lanes[juce::jlimit (0, numLanes - 1, i)]; }
     std::atomic<bool> previewPlaying { false }, sync { true }, autoKey { false }, autoHalf { true }, matchStyle { true };
     std::atomic<float> masterDb { 0.0f }, previewDb { 0.0f };
     std::atomic<double> curBpm { 120.0 };
@@ -451,9 +468,11 @@ public:
     void prepare (double rate) { sr = rate > 0 ? rate : 48000.0; for (auto* s : all()) s->renderedBpm = -1; }
 
     // ---- audio oqimi: buferga qo'shadi
+    std::atomic<double> ppqNow { 0.0 };
+    std::atomic<bool> playingNow { false };
     void process (AudioBuffer<float>& buf, int n, double bpm, double ppq, bool playing)
     {
-        curBpm = bpm;
+        curBpm = bpm; ppqNow = ppq; playingNow = playing;
         const ScopedTryLock tl (lock);
         if (! tl.isLocked()) return;
         bool anySolo = false;
@@ -478,6 +497,7 @@ public:
     void select (const Item& it, bool autoplay)
     {
         preview.item = it; preview.level = it.levelDb(); preview.has = true; preview.clip.reset(); preview.beats = 0; preview.renderedBpm = -1; ++preview.gen;
+        preview.clearMask(); preview.maskOn = true;
         { const ScopedLock sl (lock); trash.push_back (std::move (preview.audio)); preview.audio.reset(); preview.pos = 0; }
         status = String::fromUTF8 ("Yuklanmoqda: ") + it.name;
         notify();
@@ -487,14 +507,32 @@ public:
     {
         if (! preview.has) { err = String::fromUTF8 ("Avval kutubxonadan loop tanlang"); return false; }
         if (lane < 0) for (int i = 0; i < numLanes; ++i) if (! lanes[i].has) { lane = i; break; }
-        if (lane < 0) { err = String::fromUTF8 ("4 ta trek band \xe2\x80\x94 birortasini \xe2\x9c\x95 bilan bo'shating"); return false; }
+        if (lane < 0) { err = String::fromUTF8 ("8 ta trek band \xe2\x80\x94 birortasini \xe2\x9c\x95 bilan bo'shating"); return false; }
         if (canUse && ! canUse (preview.item, err)) return false;
         auto& l = lanes[lane];
         l.item = preview.item; l.level = preview.item.levelDb(); l.has = true; l.clip = preview.clip; l.beats = preview.beats; l.semis = preview.semis;
         l.gainDb = 0.0f; l.mute = false; l.solo = false; l.renderedBpm = -1; ++l.gen;
+        l.copyMaskFrom (preview);
         { const ScopedLock sl (lock); trash.push_back (std::move (l.audio)); l.audio.reset(); }
         if (l.clip == nullptr) load (l, false);
-        azgate::track ("loops_lane");
+        azgate::track (preview.hasMask() ? "loops_lane_mask" : "loops_lane");
+        notify();
+        return true;
+    }
+    // ro'yxatdan trekka sudrab tashlash
+    bool addItemToLane (const Item& it, int lane, String& err)
+    {
+        if (lane < 0) for (int i = 0; i < numLanes; ++i) if (! lanes[i].has) { lane = i; break; }
+        if (lane < 0) { err = String::fromUTF8 ("8 ta trek band \xe2\x80\x94 birortasini \xe2\x9c\x95 bilan bo'shating"); return false; }
+        if (canUse && ! canUse (it, err)) return false;
+        auto& l = lanes[lane];
+        { const ScopedLock sl (lock); trash.push_back (std::move (l.audio)); l.audio.reset(); }
+        l.item = it; l.level = it.levelDb(); l.has = true; l.semis = 0; l.gainDb = 0.0f; l.mute = false; l.solo = false;
+        l.renderedBpm = -1; ++l.gen; l.clip.reset(); l.beats = 0;
+        if (preview.has && preview.item.id == it.id && preview.clip != nullptr) { l.clip = preview.clip; l.beats = preview.beats; l.copyMaskFrom (preview); }
+        else { l.clearMask(); l.maskOn = true; l.segPerBeat = 4; }
+        if (l.clip == nullptr) load (l, false);
+        azgate::track ("loops_drop");
         notify();
         return true;
     }
@@ -502,7 +540,7 @@ public:
     {
         auto& l = lanes[i];
         { const ScopedLock sl (lock); trash.push_back (std::move (l.audio)); l.audio.reset(); }
-        l.has = false; l.clip.reset(); l.item = {}; ++l.gen;
+        l.has = false; l.clip.reset(); l.item = {}; ++l.gen; l.clearMask(); l.maskOn = true;
         notify();
     }
     int effectiveSemis (const Slot& s) const
@@ -530,6 +568,16 @@ public:
         auto out = preview.item.isLoop() && sync.load()
                  ? stretch (*preview.clip, preview.item.bpm * m, preview.beats * m, bpm, sr, (float) effectiveSemis (preview), true)
                  : stretch (*preview.clip, 0, 0, 0, sr, (float) effectiveSemis (preview), false);
+        if (preview.item.isLoop() && preview.maskOn.load() && preview.hasMask())
+        {   // belgilanmagan joylar jim (3 ms silliq o'tish)
+            const int len = out.getNumSamples(), nseg = preview.segCount(); float g = 1; const float st = 1.0f / (float) (0.003 * sr);
+            for (int i = 0; i < len; ++i)
+            {
+                const float t = preview.mask[(size_t) jlimit (0, nseg - 1, (int) ((int64) i * nseg / len))].load() ? 1.0f : 0.0f;
+                g = t > g ? jmin (t, g + st) : jmax (t, g - st);
+                for (int c = 0; c < out.getNumChannels(); ++c) out.setSample (c, i, out.getSample (c, i) * g);
+            }
+        }
         auto f = File::getSpecialLocation (File::tempDirectory).getChildFile ("AZ-LOOPS")
                     .getChildFile (File::createLegalFileName (preview.item.name + (preview.item.isLoop() ? " " + String (roundToInt (bpm)) + " BPM" : String())
                                                               + (keyNow (preview).isNotEmpty() ? " " + keyNow (preview) : String())) + ".wav");
@@ -552,7 +600,8 @@ public:
         {
             ValueTree c ("LANE");
             if (l.has) { c.setProperty ("id", l.item.id, nullptr); c.setProperty ("gain", l.gainDb.load(), nullptr); c.setProperty ("mute", l.mute.load(), nullptr);
-                         c.setProperty ("solo", l.solo.load(), nullptr); c.setProperty ("semis", l.semis, nullptr); }
+                         c.setProperty ("solo", l.solo.load(), nullptr); c.setProperty ("semis", l.semis, nullptr);
+                         c.setProperty ("mask", l.maskString(), nullptr); c.setProperty ("spb", l.segPerBeat.load(), nullptr); c.setProperty ("maskOn", l.maskOn.load(), nullptr); }
             v.appendChild (c, nullptr);
         }
         return v;
@@ -573,7 +622,7 @@ public:
     bool anyLane() const { for (auto& l : lanes) if (l.has) return true; return false; }
 
 private:
-    std::array<Slot*, numLanes + 1> all() { return { &preview, &lanes[0], &lanes[1], &lanes[2], &lanes[3] }; }
+    std::array<Slot*, numLanes + 1> all() { std::array<Slot*, numLanes + 1> a {}; a[0] = &preview; for (int i = 0; i < numLanes; ++i) a[(size_t) i + 1] = &lanes[i]; return a; }
     void notify() { if (changed) changed(); }
 
     void mixSlot (Slot& s, AudioBuffer<float>& buf, int n, double bpm, double ppq, bool synced, float target, bool loopOnly)
@@ -587,6 +636,18 @@ private:
         const float* sl = r->buf.getReadPointer (0); const float* sr2 = r->buf.getReadPointer (1);
         const float step = (target - s.cur) / (float) jmax (1, n);
         float pk = 0;
+        // maska: belgilangan bo'laklar chaladi, qolganlari 3 ms silliq o'tish bilan jim
+        const int nseg = s.segCount();
+        const bool useMask = nseg > 0 && s.maskOn.load() && s.hasMask();
+        const float mStep = 1.0f / (float) (0.003 * sr);
+        auto maskGain = [&] (double frac)
+        {
+            if (! useMask) { s.mg = jmin (1.0f, s.mg + mStep); return s.mg; }
+            const int seg = jlimit (0, nseg - 1, (int) (frac * nseg));
+            const float t = s.mask[(size_t) seg].load (std::memory_order_relaxed) ? 1.0f : 0.0f;
+            s.mg = t > s.mg ? jmin (t, s.mg + mStep) : jmax (t, s.mg - mStep);
+            return s.mg;
+        };
         if (synced && r->beats > 0)
         {   // takt boshiga sinxron: pozitsiya = ppq mod uzunlik
             const double spb = len / r->beats;                       // namuna / zarb
@@ -596,7 +657,8 @@ private:
             {
                 int k = (int) p; if (k >= len) { p -= len; k = jlimit (0, len - 1, (int) p); }
                 s.cur += step;
-                const float a = sl[k] * s.cur, b = sr2[k] * s.cur;
+                const float mgn = s.cur * maskGain ((double) k / len);
+                const float a = sl[k] * mgn, b = sr2[k] * mgn;
                 L[i] += a; if (R) R[i] += b;
                 pk = jmax (pk, std::abs (a), std::abs (b));
                 p += inc;
@@ -614,7 +676,8 @@ private:
                 }
                 const int k = (int) s.pos;
                 s.cur += step;
-                const float a = sl[k] * s.cur, b = sr2[k] * s.cur;
+                const float mgn = s.cur * (r->beats > 0 ? maskGain ((double) k / len) : 1.0f);
+                const float a = sl[k] * mgn, b = sr2[k] * mgn;
                 L[i] += a; if (R) R[i] += b;
                 pk = jmax (pk, std::abs (a), std::abs (b));
                 s.pos += 1.0;
@@ -707,6 +770,7 @@ private:
             auto& l = lanes[i];
             l.item = it; l.level = it.levelDb(); l.has = true; l.semis = (int) c["semis"]; l.gainDb = (float) (double) c["gain"];
             l.mute = (bool) c["mute"]; l.solo = (bool) c["solo"]; l.renderedBpm = -1; ++l.gen;
+            l.segPerBeat = jlimit (1, 4, (int) c.getProperty ("spb", 4)); l.maskOn = (bool) c.getProperty ("maskOn", true); l.maskFromString (c["mask"].toString());
             c = {};
             load (l, false);
         }

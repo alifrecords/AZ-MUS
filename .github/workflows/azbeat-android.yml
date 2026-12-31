@@ -18,7 +18,7 @@ on:
 
 env:
   JUCE_TAG: 8.0.10
-  APP_VERSION: 1.7.0
+  APP_VERSION: 1.8.0
   NDK_VERSION: 28.1.13356709
   KEY_URL: https://api.github.com/repos/alifrecords/AZ-Beats/contents/config/license_public_key.txt
 
@@ -136,6 +136,7 @@ jobs:
             AZ SYNTH ("SYNTH" tabi): 22 janr (8 zamonaviy pop) — beat ham janrga moslashadi; 16 tagacha trek; o'z audio sample'laringiz (S/E markerlari, fade); ARP banki (arpedjio, bass va akkord usullari); Q / Avto-Q; 1–16 takt; Effect (Reverb, Delay, Chorus, Doubler, Phaser, Saturation, 33 tayyor sozlama); ostida AZ BEAT mikseri.
             AZ DJ: trek tonalligi aniqlanadi; AVTO MOS — vokal yuklanganda AZ BEAT tempi va AZ SYNTH tonalligi moslashadi (KEY ±, ½/2× BPM).
             Telefonda tashqi VST instrumentlar ishlamaydi (faqat kompyuterdagi plaginda).
+            1.8.0: Padlarda AUTO-PAN (tempo bilan sinxron); AZ-LOOPS: kerakli bo'laklarni belgilash (qolgani jim, BELGI ON / OFF), 8 ta loop treki, sudrab qo'shish; SYNTH "+ Yangi trek" menyusidan AZ-LOOPS.
             1.7.0: AZ-LOOPS tabi — onlayn loop va percussion kutubxonasi (BEAT tempi, metri va uslubiga moslashadi, 4 loop treki); MASTER kanalda AZ-4000 mastering limiter (4 polosa + limiter); padlarda M / S; master me'yordan oshsa qizil ogohlantirish; "Sharq triol 12/8" janri va dutor presetlari.
             1.6.1: ko'chma TRANSPORT paneli (Cubase uslubida) — AQ, L/R lokatorlar, LOOP (cycle), ■ ▶ ●, pozitsiya (vaqt / takt), tempo ± va Tap, metr, CLICK (metronom), SYNC, chiqish darajasi; BEAT, SYNTH va DJ'da birday ishlaydi; ushlagichdan surib joylashtiriladi, ✕ — yig'iladi (dumaloq tugma qoladi).
             USB / Bluetooth MIDI klaviatura ulasangiz, padlar klaviaturadan chalinadi.
