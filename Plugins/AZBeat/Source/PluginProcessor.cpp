@@ -50,6 +50,7 @@ public:
         loops.canUse = [this] (const azloops::Item& it, juce::String& err)
         {
             if (azgate::pro.load()) { azgate::track ("loops_use"); return true; }
+            if (it.id.startsWith ("user:")) { err = juce::String::fromUTF8 ("O'z papkangizdagi loop va samplelar \xe2\x80\x94 faqat PRO tarifda"); azgate::allow ("loops_user"); return false; }
             if (it.isEarly) { err = juce::String::fromUTF8 ("Bu yangilik birinchi 3 kun faqat PRO uchun"); azgate::allow ("loops_early"); return false; }
             if (it.isFree) { azgate::track ("loops_use_free"); return true; }
             if (service->registerLoopUse (it.id, loops.catalog->freeLimit())) { azgate::track ("loops_use"); return true; }

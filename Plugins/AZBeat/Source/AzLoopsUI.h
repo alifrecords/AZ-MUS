@@ -70,7 +70,7 @@ public:
         // pleyer
         tb (playB, U ("\xe2\x96\xb6  Tinglash")); playB.onClick = [this] { togglePlay(); };
         tb (addB, U ("+ TREKKA QO'SHISH")); addB.setColour (TextButton::buttonColourId, az::red.withAlpha (0.35f));
-        addB.onClick = [this] { String err; if (! eng.addSelectedToLane (-1, err)) msg = err; else msg = {}; repaint(); };
+        addB.onClick = [this] { String err; if (! eng.addSelectedToLane (-1, err)) msg = err; else { msg = {}; stopPreview(); } repaint(); };
         for (auto* s : { &volS, &pitchS })
         {
             addAndMakeVisible (s); s->setSliderStyle (Slider::LinearHorizontal); s->setTextBoxStyle (Slider::TextBoxRight, false, 54, 18);
@@ -96,6 +96,15 @@ public:
         gridBox.addItem ("Grid 1/4", 1); gridBox.addItem ("Grid 1/8", 2); gridBox.addItem ("Grid 1/16", 4);
         gridBox.setTooltip (U ("Belgilash bo'laklari o'lchami (o'zgartirilsa belgilar tozalanadi)"));
         gridBox.onChange = [this] { auto& t = target(); if (t.segPerBeat.load() != gridBox.getSelectedId()) { t.segPerBeat = gridBox.getSelectedId(); t.clearMask(); } repaint(); };
+        tb (moveB, U ("\xe2\x87\x86 SURISH"), true);
+        moveB.setTooltip (U ("SURISH: belgilangan bo'lakni sichqoncha bilan boshqa katakka sudrang (grid bo'yicha, takt va tempo sinxroni saqlanadi). "
+                             "Bo'sh joydan sudrasangiz \xe2\x80\x94 barcha belgilanganlar birga suriladi. \xe2\x97\x80 \xe2\x96\xb6 \xe2\x80\x94 bir katakka"));
+        moveB.onClick = [this] { azgate::trackT ("loops_move_mode"); repaint(); };
+        tb (leftB, U ("\xe2\x97\x80")); tb (rightB, U ("\xe2\x96\xb6"));
+        leftB.setTooltip (U ("Belgilangan bo'laklarni bir katak chapga")); rightB.setTooltip (U ("Belgilangan bo'laklarni bir katak o'ngga"));
+        leftB.onClick = [this] { nudge (-1); }; rightB.onClick = [this] { nudge (1); };
+        tb (resetMoveB, U ("Asl joyi")); resetMoveB.setTooltip (U ("Surilgan bo'laklarni asl joyiga qaytarish"));
+        resetMoveB.onClick = [this] { restoreOriginal(); };
         tb (editPrevB, U ("\xe2\x86\xa9 Tinglash")); editPrevB.setTooltip (U ("Belgilashni tanlangan (tinglanayotgan) loopga qaytarish"));
         editPrevB.onClick = [this] { editTarget = -1; syncControls(); repaint(); };
 
@@ -159,9 +168,9 @@ public:
         {
             auto w = waveRect().toNearestInt();
             int bx = w.getRight() - 6;
-            for (Component* c : { (Component*) &clearMaskB, (Component*) &allMaskB, (Component*) &gridBox, (Component*) &maskB, (Component*) &editPrevB })
+            for (Component* c : { (Component*) &clearMaskB, (Component*) &allMaskB, (Component*) &gridBox, (Component*) &maskB, (Component*) &resetMoveB, (Component*) &rightB, (Component*) &leftB, (Component*) &moveB, (Component*) &editPrevB })
             {
-                const int cw = c == &clearMaskB ? 104 : c == &allMaskB ? 66 : c == &gridBox ? 86 : c == &maskB ? 78 : 86;
+                const int cw = c == &clearMaskB ? 104 : c == &allMaskB ? 66 : c == &gridBox ? 86 : c == &maskB ? 78 : c == &moveB ? 74 : c == &leftB || c == &rightB ? 22 : c == &resetMoveB ? 62 : 86;
                 bx -= cw; c->setBounds (bx, w.getY() + 4, cw, 18); bx -= 4;
             }
         }
@@ -248,6 +257,8 @@ private:
         gridBox.setSelectedId (t.segPerBeat.load(), dontSendNotification);
         editPrevB.setVisible (editTarget >= 0);
     }
+    // trekka qo'shilganda ro'yxatdagi tinglash to'xtaydi (trekdagi loop bilan ustma-ust chalinmasin)
+    void stopPreview() { if (eng.previewPlaying.load()) { eng.previewPlaying = false; syncControls(); } }
     void togglePlay()
     {
         if (! eng.preview.has) return;
@@ -317,6 +328,7 @@ private:
     std::unique_ptr<FileChooser> folderChooser;
     void chooseUserFolder()
     {
+        if (! azgate::allow ("loops_user")) { msg = U ("O'z papkangiz bilan ishlash \xe2\x80\x94 faqat PRO tarifda"); repaint(); return; }
         azgate::track ("loops_user_folder");
        #if JUCE_ANDROID || JUCE_IOS
         // telefonda: fayllar tanlanadi va ilova ichidagi "Mening fayllarim" papkasiga nusxalanadi
@@ -452,7 +464,8 @@ private:
             g.setColour (c.withAlpha (0.18f)); g.fillRoundedRectangle (rr, 4);
             label (g, t, rr, 8.5f, c, Justification::centred, 800); bx -= 6;
         };
-        if (it.isFree) badge ("BEPUL", az::green);
+        if (it.id.startsWith ("user:")) badge (azgate::pro.load() ? "MENIKI" : "PRO", azgate::pro.load() ? Colour (0xff8ab4ff) : az::yellow);
+        else if (it.isFree) badge ("BEPUL", az::green);
         else if (it.isEarly) badge ("PRO", az::yellow);
         if (it.isNew) badge ("YANGI", Colour (0xff3ddcc8));
         if (eng.lanes[0].item.id == it.id || eng.lanes[1].item.id == it.id || eng.lanes[2].item.id == it.id || eng.lanes[3].item.id == it.id) badge ("TREKDA", Colour (0xff8ab4ff));
@@ -470,7 +483,7 @@ private:
     void listBoxItemDoubleClicked (int row, const MouseEvent&) override
     {
         if (! isPositiveAndBelow (row, (int) filtered.size())) return;
-        String err; if (! eng.addSelectedToLane (-1, err)) msg = err;
+        String err; if (! eng.addSelectedToLane (-1, err)) msg = err; else stopPreview();
         repaint();
     }
 
@@ -495,6 +508,20 @@ private:
         if (waveInner().contains (p) && target().has && target().beats > 0)
         {   // bo'lakni belgilash / belgini olib tashlash (sudrab bir nechtasini)
             const int sg = segAt (p); if (sg < 0) return;
+            if (moveB.getToggleState())
+            {   // SURISH: belgilangan blokni (yoki bo'sh joydan — hammasini) sudrash
+                auto& t = target(); if (! t.hasMask()) return;
+                snapshotMove(); moving = true; mvStart = sg; mvDelta = 0;
+                if (t.mask[(size_t) sg].load())
+                {
+                    mvA = sg; mvB = sg; const int n = t.segCount();
+                    while (mvA > 0 && t.mask[(size_t) mvA - 1].load()) --mvA;
+                    while (mvB + 1 < n && t.mask[(size_t) mvB + 1].load()) ++mvB;
+                }
+                else { mvA = 1; mvB = 0; }   // hammasi
+                if (! t.maskOn.load()) { t.maskOn = true; syncControls(); }
+                return;
+            }
             paintVal = target().mask[(size_t) sg].load() ? 0 : 1;
             target().mask[(size_t) sg].store ((uint8_t) paintVal); lastSeg = sg;
             if (! target().maskOn.load()) { target().maskOn = true; syncControls(); }
@@ -506,12 +533,19 @@ private:
     }
     void mouseDrag (const MouseEvent& e) override
     {
+        if (moving)
+        {
+            const int sg = segAt (e.position); if (sg < 0) return;
+            const int d = sg - mvStart;
+            if (d != mvDelta) { mvDelta = d; target().moveMarked (mvMask, mvSrc, mvA, mvB, d); repaint(); }
+            return;
+        }
         if (paintVal < 0) return;
         const int sg = segAt (e.position); if (sg < 0) return;
         for (int k = jmin (sg, lastSeg); k <= jmax (sg, lastSeg); ++k) target().mask[(size_t) k].store ((uint8_t) paintVal);
         lastSeg = sg; repaint();
     }
-    void mouseUp (const MouseEvent&) override { paintVal = -1; }
+    void mouseUp (const MouseEvent&) override { paintVal = -1; if (moving && mvDelta != 0) azgate::trackT ("loops_move"); moving = false; }
     // ro'yxatdan sudrab tashlash
     bool isInterestedInDragSource (const SourceDetails& d) override { return d.description.toString().startsWith ("azloop:"); }
     void itemDragMove (const SourceDetails& d) override { dropLane = -1; for (int i = 0; i < Engine::numLanes; ++i) if (laneRect (i).contains (d.localPosition.toFloat())) dropLane = i; repaint(); }
@@ -522,7 +556,7 @@ private:
         int ln = -1; for (int i = 0; i < Engine::numLanes; ++i) if (laneRect (i).contains (d.localPosition.toFloat())) ln = i;
         dropLane = -1;
         Item it; if (! eng.catalog->find (id, it)) return;
-        String err; if (! eng.addItemToLane (it, ln, err)) msg = err; else msg = {};
+        String err; if (! eng.addItemToLane (it, ln, err)) msg = err; else { msg = {}; stopPreview(); }
         syncControls(); repaint();
     }
     var getDragSourceDescription (const SparseSet<int>& rows) override
@@ -547,7 +581,13 @@ private:
             for (int i = 0; i < n; ++i)
             {
                 const float x = inner.getX() + inner.getWidth() * i / (float) jmax (1, n);
-                const float lo = wavePeaks[(size_t) i * 2], hi = wavePeaks[(size_t) i * 2 + 1];
+                int ii = i;
+                if (const int ns = T.segCount(); ns > 0 && T.maskOn.load() && T.remapped())
+                {   // surilgan bo'laklar to'lqinda ham yangi joyida ko'rinadi
+                    const double cw = (double) n / ns; const int seg = jlimit (0, ns - 1, (int) (i / cw)), s2 = T.srcOf (seg);
+                    ii = jlimit (0, n - 1, (int) (s2 * cw + (i - seg * cw)));
+                }
+                const float lo = wavePeaks[(size_t) ii * 2], hi = wavePeaks[(size_t) ii * 2 + 1];
                 const bool played = pos >= 0 && (float) i / n < pos;
                 g.setColour ((played ? Colour (0xff3ddcc8) : Colour (0xff3ddcc8).withAlpha (0.45f)));
                 g.fillRect (x, inner.getCentreY() - hi * inner.getHeight() * 0.5f, jmax (1.0f, inner.getWidth() / n - 0.4f), jmax (1.0f, (hi - lo) * inner.getHeight() * 0.5f));
@@ -712,7 +752,29 @@ private:
         return (float) (std::fmod (jmax (0.0, eng.ppqNow.load()), b) / b);
     }
     int editTarget = -1, paintVal = -1, lastSeg = -1, dropLane = -1;
-    TextButton maskB, clearMaskB, allMaskB, editPrevB;
+    TextButton maskB, clearMaskB, allMaskB, editPrevB, moveB, leftB, rightB, resetMoveB;
+    // SURISH holati: sudrash boshidagi maska va manbalar
+    std::vector<uint8_t> mvMask; std::vector<int16_t> mvSrc; int mvA = -1, mvB = -1, mvStart = -1, mvDelta = 0; bool moving = false;
+    void snapshotMove()
+    {
+        auto& t = target(); mvMask.assign (Slot::maxSeg, 0); mvSrc.assign (Slot::maxSeg, -1);
+        for (int i = 0; i < Slot::maxSeg; ++i) { mvMask[(size_t) i] = t.mask[(size_t) i].load(); mvSrc[(size_t) i] = t.src[(size_t) i].load(); }
+    }
+    void nudge (int d)
+    {
+        auto& t = target(); if (! t.has || ! t.hasMask()) { msg = U ("Avval to'lqin ustida bo'laklarni belgilang"); repaint(); return; }
+        snapshotMove(); t.moveMarked (mvMask, mvSrc, 1, 0, d);
+        if (! t.maskOn.load()) { t.maskOn = true; syncControls(); }
+        azgate::trackT ("loops_move"); repaint();
+    }
+    void restoreOriginal()
+    {
+        auto& t = target(); const int n = t.segCount();
+        std::vector<uint8_t> nm ((size_t) Slot::maxSeg, 0);
+        for (int i = 0; i < n; ++i) if (t.mask[(size_t) i].load()) nm[(size_t) t.srcOf (i)] = 1;   // har bo'lak o'z asl katagiga
+        for (int i = 0; i < n; ++i) t.mask[(size_t) i].store (nm[(size_t) i]);
+        t.resetSrc(); repaint();
+    }
     ComboBox gridBox;
 
     Engine& eng;

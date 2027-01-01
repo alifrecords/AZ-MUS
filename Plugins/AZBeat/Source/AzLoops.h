@@ -547,10 +547,38 @@ struct Slot
     float mg = 1.0f;                            // maska uchun silliq o'tish (chertmasin)
     int segCount() const { return beats <= 0 ? 0 : juce::jlimit (1, maxSeg, (int) std::round (beats * segPerBeat.load())); }
     bool hasMask() const { const int n = segCount(); for (int i = 0; i < n; ++i) if (mask[(size_t) i].load (std::memory_order_relaxed)) return true; return false; }
-    void clearMask() { for (auto& m : mask) m.store (0); }
+    // SURISH: belgilangan bo'laklarni boshqa katakka ko'chirish — src[k] = k-katakda chaladigan asl bo'lak (-1 — o'zi)
+    std::array<std::atomic<int16_t>, maxSeg> src {};
+    Slot() { for (auto& x : src) x.store (-1); }
+    int srcOf (int k) const { const int v = src[(size_t) k].load (std::memory_order_relaxed); return v < 0 ? k : v; }
+    bool remapped() const { const int n = segCount(); for (int i = 0; i < n; ++i) if (src[(size_t) i].load (std::memory_order_relaxed) >= 0 && src[(size_t) i].load (std::memory_order_relaxed) != i) return true; return false; }
+    void resetSrc() { for (auto& x : src) x.store (-1); }
+    void clearMask() { for (auto& m : mask) m.store (0); resetSrc(); }
+    // [a, b] oralig'idagi belgilangan bo'laklarni delta katakka surish (loop aylanasi bo'ylab); a > b — hammasi
+    // baseMask / baseSrc — surishdan oldingi holat (sudrash davomida har safar shundan hisoblanadi)
+    void moveMarked (const std::vector<uint8_t>& baseMask, const std::vector<int16_t>& baseSrc, int a, int b, int delta)
+    {
+        const int n = segCount(); if (n <= 0 || (int) baseMask.size() < n) return;
+        std::vector<uint8_t> nm (baseMask.begin(), baseMask.begin() + n); std::vector<int16_t> ns (baseSrc.begin(), baseSrc.begin() + n);
+        auto inSel = [&] (int i) { return baseMask[(size_t) i] && (a > b || (i >= a && i <= b)); };
+        for (int i = 0; i < n; ++i) if (inSel (i)) { nm[(size_t) i] = 0; ns[(size_t) i] = -1; }
+        for (int i = 0; i < n; ++i)
+            if (inSel (i))
+            {
+                const int j = ((i + delta) % n + n) % n;
+                nm[(size_t) j] = 1; ns[(size_t) j] = (int16_t) (baseSrc[(size_t) i] < 0 ? i : baseSrc[(size_t) i]);
+            }
+        for (int i = 0; i < n; ++i) { src[(size_t) i].store (ns[(size_t) i] == i ? (int16_t) -1 : ns[(size_t) i]); mask[(size_t) i].store (nm[(size_t) i]); }
+    }
+    juce::String srcString() const { juce::StringArray a; const int n = segCount(); for (int i = 0; i < n; ++i) a.add (juce::String (src[(size_t) i].load())); return a.joinIntoString (","); }
+    void srcFromString (const juce::String& t)
+    {
+        resetSrc(); juce::StringArray a; a.addTokens (t, ",", ""); a.removeEmptyStrings();
+        for (int i = 0; i < juce::jmin (maxSeg, a.size()); ++i) src[(size_t) i].store ((int16_t) juce::jlimit (-1, maxSeg - 1, a[i].getIntValue()));
+    }
     void copyMaskFrom (const Slot& o)
     {
-        for (int i = 0; i < maxSeg; ++i) mask[(size_t) i].store (o.mask[(size_t) i].load());
+        for (int i = 0; i < maxSeg; ++i) { mask[(size_t) i].store (o.mask[(size_t) i].load()); src[(size_t) i].store (o.src[(size_t) i].load()); }
         segPerBeat = o.segPerBeat.load(); maskOn = o.maskOn.load();
     }
     // EFFECT (AZ SYNTH bilan bir xil zanjir va tayyor sozlamalar)
@@ -559,7 +587,7 @@ struct Slot
     az::synth::FxParams getFx() const { const juce::SpinLock::ScopedLockType l (fxLock); return fxp; }
     void setFx (const az::synth::FxParams& p, const juce::String& preset) { { const juce::SpinLock::ScopedLockType l (fxLock); fxp = p; } fxPreset = preset; }
     juce::String maskString() const { juce::String r; const int n = segCount(); for (int i = 0; i < n; ++i) r << (mask[(size_t) i].load() ? '1' : '0'); return r; }
-    void maskFromString (const juce::String& m) { clearMask(); for (int i = 0; i < juce::jmin (maxSeg, m.length()); ++i) mask[(size_t) i].store (m[i] == '1' ? 1 : 0); }
+    void maskFromString (const juce::String& m) { for (auto& x : mask) x.store (0); for (int i = 0; i < juce::jmin (maxSeg, m.length()); ++i) mask[(size_t) i].store (m[i] == '1' ? 1 : 0); }
 };
 
 class Engine : private Timer, private ChangeListener
@@ -705,6 +733,16 @@ public:
         if (preview.item.isLoop() && preview.maskOn.load() && preview.hasMask())
         {   // belgilanmagan joylar jim (3 ms silliq o'tish)
             const int len = out.getNumSamples(), nseg = preview.segCount(); float g = 1; const float st = 1.0f / (float) (0.003 * sr);
+            if (preview.remapped())
+            {   // surilgan bo'laklar o'z yangi joyiga
+                AudioBuffer<float> src2 (out); const double segLen = (double) len / nseg;
+                for (int i = 0; i < len; ++i)
+                {
+                    const int seg = jlimit (0, nseg - 1, (int) (i / segLen)), sg2 = preview.srcOf (seg);
+                    const int k = jlimit (0, len - 1, (int) (sg2 * segLen + (i - seg * segLen)));
+                    for (int c = 0; c < out.getNumChannels(); ++c) out.setSample (c, i, src2.getSample (c, k));
+                }
+            }
             for (int i = 0; i < len; ++i)
             {
                 const float t = preview.mask[(size_t) jlimit (0, nseg - 1, (int) ((int64) i * nseg / len))].load() ? 1.0f : 0.0f;
@@ -735,7 +773,7 @@ public:
             ValueTree c ("LANE");
             if (l.has) { c.setProperty ("id", l.item.id, nullptr); c.setProperty ("gain", l.gainDb.load(), nullptr); c.setProperty ("mute", l.mute.load(), nullptr);
                          c.setProperty ("solo", l.solo.load(), nullptr); c.setProperty ("semis", l.semis, nullptr);
-                         c.setProperty ("mask", l.maskString(), nullptr); c.setProperty ("spb", l.segPerBeat.load(), nullptr); c.setProperty ("maskOn", l.maskOn.load(), nullptr);
+                         c.setProperty ("mask", l.maskString(), nullptr); if (l.remapped()) c.setProperty ("src", l.srcString(), nullptr); c.setProperty ("spb", l.segPerBeat.load(), nullptr); c.setProperty ("maskOn", l.maskOn.load(), nullptr);
                          auto fx = l.getFx(); if (fx.any() || l.fxPreset.isNotEmpty()) { ValueTree f ("FX"); az::synth::fxToTree (fx, f); f.setProperty ("preset", l.fxPreset, nullptr); c.appendChild (f, nullptr); } }
             v.appendChild (c, nullptr);
         }
@@ -775,6 +813,16 @@ private:
         const int nseg = s.segCount();
         const bool useMask = nseg > 0 && s.maskOn.load() && s.hasMask();
         const float mStep = 1.0f / (float) (0.003 * sr);
+        const bool remap = useMask && s.remapped();
+        const double segLen = nseg > 0 ? (double) len / nseg : 0.0;
+        // SURISH: k-namuna qaysi asl joydan o'qiladi
+        auto mapK = [&] (int k) -> int
+        {
+            if (! remap) return k;
+            const int seg = jlimit (0, nseg - 1, (int) (k / segLen));
+            const int sg2 = s.srcOf (seg);
+            return sg2 == seg ? k : jlimit (0, len - 1, (int) (sg2 * segLen + (k - seg * segLen)));
+        };
         auto maskGain = [&] (double frac)
         {
             if (! useMask) { s.mg = jmin (1.0f, s.mg + mStep); return s.mg; }
@@ -793,7 +841,8 @@ private:
                 int k = (int) p; if (k >= len) { p -= len; k = jlimit (0, len - 1, (int) p); }
                 s.cur += step;
                 const float mgn = s.cur * maskGain ((double) k / len);
-                const float a = sl[k] * mgn, b = sr2[k] * mgn;
+                const int kk = mapK (k);
+                const float a = sl[kk] * mgn, b = sr2[kk] * mgn;
                 L[i] += a; if (R) R[i] += b;
                 pk = jmax (pk, std::abs (a), std::abs (b));
                 p += inc;
@@ -812,7 +861,8 @@ private:
                 const int k = (int) s.pos;
                 s.cur += step;
                 const float mgn = s.cur * (r->beats > 0 ? maskGain ((double) k / len) : 1.0f);
-                const float a = sl[k] * mgn, b = sr2[k] * mgn;
+                const int kk = r->beats > 0 ? mapK (k) : k;
+                const float a = sl[kk] * mgn, b = sr2[kk] * mgn;
                 L[i] += a; if (R) R[i] += b;
                 pk = jmax (pk, std::abs (a), std::abs (b));
                 s.pos += 1.0;
@@ -906,7 +956,7 @@ private:
             l.item = it; l.level = it.levelDb(); l.has = true; l.semis = (int) c["semis"]; l.gainDb = (float) (double) c["gain"];
             l.mute = (bool) c["mute"]; l.solo = (bool) c["solo"]; l.renderedBpm = -1; ++l.gen;
             { auto f = c.getChildWithName ("FX"); l.setFx (az::synth::fxFromTree (f), f["preset"].toString()); }
-            l.segPerBeat = jlimit (1, 4, (int) c.getProperty ("spb", 4)); l.maskOn = (bool) c.getProperty ("maskOn", true); l.maskFromString (c["mask"].toString());
+            l.segPerBeat = jlimit (1, 4, (int) c.getProperty ("spb", 4)); l.maskOn = (bool) c.getProperty ("maskOn", true); l.maskFromString (c["mask"].toString()); l.srcFromString (c["src"].toString());
             c = {};
             load (l, false);
         }
