@@ -544,6 +544,15 @@ struct Slot
     std::array<std::atomic<uint8_t>, maxSeg> mask {};
     std::atomic<int> segPerBeat { 4 };          // 1 = 1/4, 2 = 1/8, 4 = 1/16
     std::atomic<bool> maskOn { true };
+    // TAKRORLASH: faqat belgilangan oraliq (birinchi..oxirgi belgilangan bo'lak) aylanadi; trekka ham shu oraliq qo'shiladi
+    std::atomic<bool> repeat { false };
+    bool region (int& a, int& b) const
+    {
+        const int n = segCount(); a = -1; b = -1;
+        for (int i = 0; i < n; ++i) if (mask[(size_t) i].load (std::memory_order_relaxed)) { if (a < 0) a = i; b = i; }
+        return a >= 0;
+    }
+    bool repeating (int& a, int& b) const { return repeat.load() && maskOn.load() && region (a, b); }
     float mg = 1.0f;                            // maska uchun silliq o'tish (chertmasin)
     int segCount() const { return beats <= 0 ? 0 : juce::jlimit (1, maxSeg, (int) std::round (beats * segPerBeat.load())); }
     bool hasMask() const { const int n = segCount(); for (int i = 0; i < n; ++i) if (mask[(size_t) i].load (std::memory_order_relaxed)) return true; return false; }
@@ -579,7 +588,7 @@ struct Slot
     void copyMaskFrom (const Slot& o)
     {
         for (int i = 0; i < maxSeg; ++i) { mask[(size_t) i].store (o.mask[(size_t) i].load()); src[(size_t) i].store (o.src[(size_t) i].load()); }
-        segPerBeat = o.segPerBeat.load(); maskOn = o.maskOn.load();
+        segPerBeat = o.segPerBeat.load(); maskOn = o.maskOn.load(); repeat = o.repeat.load();
     }
     // EFFECT (AZ SYNTH bilan bir xil zanjir va tayyor sozlamalar)
     az::synth::FxParams fxp; juce::String fxPreset; mutable juce::SpinLock fxLock; az::synth::TrackFx fx; bool fxWasOn = false;
@@ -750,6 +759,14 @@ public:
                 for (int c = 0; c < out.getNumChannels(); ++c) out.setSample (c, i, out.getSample (c, i) * g);
             }
         }
+        if (int ra, rb; preview.item.isLoop() && preview.repeating (ra, rb))
+        {   // TAKRORLASH: faqat belgilangan oraliq
+            const int nseg = preview.segCount(), len = out.getNumSamples();
+            const int s0 = (int) ((int64) ra * len / nseg), s1 = (int) ((int64) (rb + 1) * len / nseg);
+            AudioBuffer<float> cut (out.getNumChannels(), jmax (1, s1 - s0));
+            for (int c = 0; c < out.getNumChannels(); ++c) cut.copyFrom (c, 0, out, c, s0, cut.getNumSamples());
+            out = std::move (cut);
+        }
         auto f = File::getSpecialLocation (File::tempDirectory).getChildFile ("AZ-LOOPS")
                     .getChildFile (File::createLegalFileName (preview.item.name + (preview.item.isLoop() ? " " + String (roundToInt (bpm)) + " BPM" : String())
                                                               + (keyNow (preview).isNotEmpty() ? " " + keyNow (preview) : String())) + ".wav");
@@ -773,7 +790,7 @@ public:
             ValueTree c ("LANE");
             if (l.has) { c.setProperty ("id", l.item.id, nullptr); c.setProperty ("gain", l.gainDb.load(), nullptr); c.setProperty ("mute", l.mute.load(), nullptr);
                          c.setProperty ("solo", l.solo.load(), nullptr); c.setProperty ("semis", l.semis, nullptr);
-                         c.setProperty ("mask", l.maskString(), nullptr); if (l.remapped()) c.setProperty ("src", l.srcString(), nullptr); c.setProperty ("spb", l.segPerBeat.load(), nullptr); c.setProperty ("maskOn", l.maskOn.load(), nullptr);
+                         c.setProperty ("mask", l.maskString(), nullptr); if (l.remapped()) c.setProperty ("src", l.srcString(), nullptr); if (l.repeat.load()) c.setProperty ("rep", true, nullptr); c.setProperty ("spb", l.segPerBeat.load(), nullptr); c.setProperty ("maskOn", l.maskOn.load(), nullptr);
                          auto fx = l.getFx(); if (fx.any() || l.fxPreset.isNotEmpty()) { ValueTree f ("FX"); az::synth::fxToTree (fx, f); f.setProperty ("preset", l.fxPreset, nullptr); c.appendChild (f, nullptr); } }
             v.appendChild (c, nullptr);
         }
@@ -831,14 +848,18 @@ private:
             s.mg = t > s.mg ? jmin (t, s.mg + mStep) : jmax (t, s.mg - mStep);
             return s.mg;
         };
+        // TAKRORLASH: aylanish oralig'i (namunalarda)
+        double rs = 0, rl = len, rBeats = r->beats;
+        { int ra, rb; if (useMask && r->beats > 0 && s.repeating (ra, rb)) { rs = ra * segLen; rl = (rb - ra + 1) * segLen; rBeats = r->beats * (rb - ra + 1) / nseg; } }
+        const int rEnd = jmin (len, (int) std::ceil (rs + rl));
         if (synced && r->beats > 0)
         {   // takt boshiga sinxron: pozitsiya = ppq mod uzunlik
             const double spb = len / r->beats;                       // namuna / zarb
             const double inc = bpm / 60.0 / sr * spb;
-            double p = std::fmod (jmax (0.0, ppq), r->beats) * spb;
+            double p = rs + std::fmod (jmax (0.0, ppq), rBeats) * spb;
             for (int i = 0; i < n; ++i)
             {
-                int k = (int) p; if (k >= len) { p -= len; k = jlimit (0, len - 1, (int) p); }
+                int k = (int) p; if (k >= rEnd) { p -= rl; k = jlimit (0, len - 1, (int) p); }
                 s.cur += step;
                 const float mgn = s.cur * maskGain ((double) k / len);
                 const int kk = mapK (k);
@@ -847,12 +868,14 @@ private:
                 pk = jmax (pk, std::abs (a), std::abs (b));
                 p += inc;
             }
-            if (&s == &preview) previewPos = (float) (std::fmod (jmax (0.0, ppq), r->beats) / r->beats);
+            if (&s == &preview) previewPos = (float) jlimit (0.0, 1.0, p / len);
         }
         else if (! loopOnly)
         {   // erkin: tinglash (DAW to'xtab turganda)
+            if (r->beats > 0 && rl < len && (s.pos < rs || s.pos >= rEnd)) s.pos = rs;
             for (int i = 0; i < n; ++i)
             {
+                if (r->beats > 0 && s.pos >= rEnd) s.pos -= rl;
                 if (s.pos >= len)
                 {
                     if (r->beats > 0) s.pos -= len;
@@ -956,7 +979,7 @@ private:
             l.item = it; l.level = it.levelDb(); l.has = true; l.semis = (int) c["semis"]; l.gainDb = (float) (double) c["gain"];
             l.mute = (bool) c["mute"]; l.solo = (bool) c["solo"]; l.renderedBpm = -1; ++l.gen;
             { auto f = c.getChildWithName ("FX"); l.setFx (az::synth::fxFromTree (f), f["preset"].toString()); }
-            l.segPerBeat = jlimit (1, 4, (int) c.getProperty ("spb", 4)); l.maskOn = (bool) c.getProperty ("maskOn", true); l.maskFromString (c["mask"].toString()); l.srcFromString (c["src"].toString());
+            l.segPerBeat = jlimit (1, 8, (int) c.getProperty ("spb", 4)); l.repeat = (bool) c.getProperty ("rep", false); l.maskOn = (bool) c.getProperty ("maskOn", true); l.maskFromString (c["mask"].toString()); l.srcFromString (c["src"].toString());
             c = {};
             load (l, false);
         }

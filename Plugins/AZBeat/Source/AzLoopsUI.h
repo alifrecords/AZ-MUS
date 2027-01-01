@@ -89,13 +89,23 @@ public:
         tb (maskB, U ("BELGI: ON"), true); maskB.setColour (TextButton::buttonOnColourId, Colours::white); maskB.setColour (TextButton::textColourOnId, Colour (0xff101012));
         maskB.setTooltip (U ("Belgilangan bo'laklar chaladi, belgilanmaganlari jim. O'chirsangiz \xe2\x80\x94 butun loop chaladi (belgilar saqlanadi)"));
         maskB.onClick = [this] { target().maskOn = maskB.getToggleState(); syncControls(); repaint(); };
-        tb (clearMaskB, U ("Belgini tozalash")); clearMaskB.onClick = [this] { target().clearMask(); repaint(); };
+        tb (clearMaskB, U ("Tozalash")); clearMaskB.onClick = [this] { target().clearMask(); repaint(); };
         tb (allMaskB, U ("Teskari")); allMaskB.setTooltip (U ("Belgilarni teskari qilish"));
         allMaskB.onClick = [this] { auto& t = target(); const int n = t.segCount(); for (int i = 0; i < n; ++i) t.mask[(size_t) i].store (t.mask[(size_t) i].load() ? 0 : 1); repaint(); };
         addAndMakeVisible (gridBox);
-        gridBox.addItem ("Grid 1/4", 1); gridBox.addItem ("Grid 1/8", 2); gridBox.addItem ("Grid 1/16", 4);
+        gridBox.addItem ("Grid 1/4", 1); gridBox.addItem ("Grid 1/8", 2); gridBox.addItem ("Grid 1/16", 4); gridBox.addItem ("Grid 1/32", 8);
         gridBox.setTooltip (U ("Belgilash bo'laklari o'lchami (o'zgartirilsa belgilar tozalanadi)"));
         gridBox.onChange = [this] { auto& t = target(); if (t.segPerBeat.load() != gridBox.getSelectedId()) { t.segPerBeat = gridBox.getSelectedId(); t.clearMask(); } repaint(); };
+        tb (repB, U ("\xe2\x9f\xb2 TAKROR"), true);
+        repB.setColour (TextButton::buttonOnColourId, az::yellow); repB.setColour (TextButton::textColourOnId, Colour (0xff101012));
+        repB.setTooltip (U ("TAKRORLASH: faqat belgilangan oraliq (birinchi va oxirgi belgi orasi) aylanib chaladi. Trekka qo'shilganda ham faqat shu oraliq qo'shiladi, DAW'ga sudralgan fayl ham shu uzunlikda"));
+        repB.onClick = [this]
+        {
+            auto& t = target();
+            if (repB.getToggleState() && ! t.hasMask()) { msg = U ("Avval to'lqin ustida takrorlanadigan joyni oq belgi bilan belgilang"); repB.setToggleState (false, dontSendNotification); repaint(); return; }
+            t.repeat = repB.getToggleState(); if (t.repeat.load()) { t.maskOn = true; t.pos = 0; }
+            azgate::trackT ("loops_repeat"); syncControls(); repaint();
+        };
         tb (moveB, U ("\xe2\x87\x86 SURISH"), true);
         moveB.setTooltip (U ("SURISH: belgilangan bo'lakni sichqoncha bilan boshqa katakka sudrang (grid bo'yicha, takt va tempo sinxroni saqlanadi). "
                              "Bo'sh joydan sudrasangiz \xe2\x80\x94 barcha belgilanganlar birga suriladi. \xe2\x97\x80 \xe2\x96\xb6 \xe2\x80\x94 bir katakka"));
@@ -168,9 +178,9 @@ public:
         {
             auto w = waveRect().toNearestInt();
             int bx = w.getRight() - 6;
-            for (Component* c : { (Component*) &clearMaskB, (Component*) &allMaskB, (Component*) &gridBox, (Component*) &maskB, (Component*) &resetMoveB, (Component*) &rightB, (Component*) &leftB, (Component*) &moveB, (Component*) &editPrevB })
+            for (Component* c : { (Component*) &clearMaskB, (Component*) &allMaskB, (Component*) &gridBox, (Component*) &maskB, (Component*) &resetMoveB, (Component*) &rightB, (Component*) &leftB, (Component*) &moveB, (Component*) &repB, (Component*) &editPrevB })
             {
-                const int cw = c == &clearMaskB ? 104 : c == &allMaskB ? 66 : c == &gridBox ? 86 : c == &maskB ? 78 : c == &moveB ? 74 : c == &leftB || c == &rightB ? 22 : c == &resetMoveB ? 62 : 86;
+                const int cw = c == &repB ? 76 : c == &clearMaskB ? 76 : c == &allMaskB ? 58 : c == &gridBox ? 86 : c == &maskB ? 78 : c == &moveB ? 74 : c == &leftB || c == &rightB ? 22 : c == &resetMoveB ? 62 : 86;
                 bx -= cw; c->setBounds (bx, w.getY() + 4, cw, 18); bx -= 4;
             }
         }
@@ -256,6 +266,7 @@ private:
         maskB.setToggleState (t.maskOn.load(), dontSendNotification); maskB.setButtonText (t.maskOn.load() ? U ("BELGI: ON") : U ("BELGI: OFF"));
         gridBox.setSelectedId (t.segPerBeat.load(), dontSendNotification);
         editPrevB.setVisible (editTarget >= 0);
+        repB.setToggleState (t.repeat.load(), dontSendNotification);
     }
     // trekka qo'shilganda ro'yxatdagi tinglash to'xtaydi (trekdagi loop bilan ustma-ust chalinmasin)
     void stopPreview() { if (eng.previewPlaying.load()) { eng.previewPlaying = false; syncControls(); } }
@@ -499,12 +510,19 @@ private:
     {
         auto& t = target(); const int n = t.segCount(); if (n <= 0) return -1;
         const auto inner = waveInner();
-        return jlimit (0, n - 1, (int) ((p.x - inner.getX()) / inner.getWidth() * n));
+        ignoreUnused (inner);
+        return jlimit (0, n - 1, (int) (fracAt (p.x) * n));
     }
     Rectangle<float> waveInner() const { return waveRect().reduced (8, 0).withTrimmedTop (26).withTrimmedBottom (8); }
     void mouseDown (const MouseEvent& e) override
     {
         const auto p = e.position;
+        if (wZoom > 1.0 && overviewRect().expanded (0, 4).contains (p))
+        {   // sariq oyna: bosib / sudrab ko'rinadigan joyni tanlash, ikki marta — to'liq ko'rinish
+            if (e.getNumberOfClicks() >= 2) { wZoom = 1.0; wStart = 0; repaint(); return; }
+            ovDrag = true; const auto ov = overviewRect();
+            wStart = (p.x - ov.getX()) / ov.getWidth() - 0.5 / wZoom; clampView(); repaint(); return;
+        }
         if (waveInner().contains (p) && target().has && target().beats > 0)
         {   // bo'lakni belgilash / belgini olib tashlash (sudrab bir nechtasini)
             const int sg = segAt (p); if (sg < 0) return;
@@ -533,6 +551,7 @@ private:
     }
     void mouseDrag (const MouseEvent& e) override
     {
+        if (ovDrag) { const auto ov = overviewRect(); wStart = (e.position.x - ov.getX()) / ov.getWidth() - 0.5 / wZoom; clampView(); repaint(); return; }
         if (moving)
         {
             const int sg = segAt (e.position); if (sg < 0) return;
@@ -545,7 +564,7 @@ private:
         for (int k = jmin (sg, lastSeg); k <= jmax (sg, lastSeg); ++k) target().mask[(size_t) k].store ((uint8_t) paintVal);
         lastSeg = sg; repaint();
     }
-    void mouseUp (const MouseEvent&) override { paintVal = -1; if (moving && mvDelta != 0) azgate::trackT ("loops_move"); moving = false; }
+    void mouseUp (const MouseEvent&) override { ovDrag = false; paintVal = -1; if (moving && mvDelta != 0) azgate::trackT ("loops_move"); moving = false; }
     // ro'yxatdan sudrab tashlash
     bool isInterestedInDragSource (const SourceDetails& d) override { return d.description.toString().startsWith ("azloop:"); }
     void itemDragMove (const SourceDetails& d) override { dropLane = -1; for (int i = 0; i < Engine::numLanes; ++i) if (laneRect (i).contains (d.localPosition.toFloat())) dropLane = i; repaint(); }
@@ -573,14 +592,18 @@ private:
         if (! T.has) { caps (g, U ("LOOP TANLANG \xe2\x80\x94 RO'YXATDAN BOSING (IKKI MARTA YOKI SUDRAB: TREKKA)"), wr, 9.5f, az::dim2, Justification::centred); }
         else
         {
-            const String wid = String (editTarget) + T.item.id + String (T.renderedBpm) + String (T.renderedSemis);
-            if (wavePeaks.empty() || waveId != wid) { wavePeaks = eng.peaks (T, 600); waveId = wid; }
+            const int pts = jmin (16000, 600 * (int) std::ceil (wZoom));
+            const String wid = String (editTarget) + T.item.id + String (T.renderedBpm) + String (T.renderedSemis) + "|" + String (pts);
+            if (wavePeaks.empty() || waveId != wid) { wavePeaks = eng.peaks (T, pts); waveId = wid; }
             const auto inner = waveInner();
+            g.saveState(); g.reduceClipRegion (inner.toNearestInt().expanded (0, 3));
             const int n = (int) wavePeaks.size() / 2;
             const float pos = editTarget < 0 ? (eng.previewPlaying.load() ? eng.previewPos.load() : -1.0f) : lanePos (editTarget);
-            for (int i = 0; i < n; ++i)
+            const int i0 = jmax (0, (int) (wStart * n) - 1), i1 = jmin (n, (int) ((wStart + 1.0 / wZoom) * n) + 2);
+            const float colW = inner.getWidth() * (float) wZoom / (float) jmax (1, n);
+            for (int i = i0; i < i1; ++i)
             {
-                const float x = inner.getX() + inner.getWidth() * i / (float) jmax (1, n);
+                const float x = xOfFrac ((double) i / jmax (1, n));
                 int ii = i;
                 if (const int ns = T.segCount(); ns > 0 && T.maskOn.load() && T.remapped())
                 {   // surilgan bo'laklar to'lqinda ham yangi joyida ko'rinadi
@@ -590,16 +613,19 @@ private:
                 const float lo = wavePeaks[(size_t) ii * 2], hi = wavePeaks[(size_t) ii * 2 + 1];
                 const bool played = pos >= 0 && (float) i / n < pos;
                 g.setColour ((played ? Colour (0xff3ddcc8) : Colour (0xff3ddcc8).withAlpha (0.45f)));
-                g.fillRect (x, inner.getCentreY() - hi * inner.getHeight() * 0.5f, jmax (1.0f, inner.getWidth() / n - 0.4f), jmax (1.0f, (hi - lo) * inner.getHeight() * 0.5f));
+                g.fillRect (x, inner.getCentreY() - hi * inner.getHeight() * 0.5f, jmax (1.0f, colW - 0.4f), jmax (1.0f, (hi - lo) * inner.getHeight() * 0.5f));
             }
             // BELGILASH: bo'laklar
             if (const int ns = T.segCount(); ns > 0)
             {
                 const bool any = T.hasMask(), on = T.maskOn.load();
-                const float sw = inner.getWidth() / ns;
+                const float sw = inner.getWidth() * (float) wZoom / ns;
+                int ra = -1, rb = -1; const bool rep2 = T.repeating (ra, rb);
                 for (int k = 0; k < ns; ++k)
                 {
-                    auto sr = Rectangle<float> (inner.getX() + k * sw, inner.getY(), sw, inner.getHeight());
+                    auto sr = Rectangle<float> (xOfFrac ((double) k / ns), inner.getY(), sw, inner.getHeight());
+                    if (sr.getRight() < inner.getX() - 2 || sr.getX() > inner.getRight() + 2) continue;
+                    if (rep2 && k >= ra && k <= rb) { g.setColour (az::yellow.withAlpha (0.10f)); g.fillRect (sr); }   // takrorlanadigan oraliq
                     const bool m = T.mask[(size_t) k].load();
                     if (m)
                     {
@@ -615,7 +641,25 @@ private:
                     if (k > 0) { g.setColour (Colours::white.withAlpha (k % (T.segPerBeat.load() * 4) == 0 ? 0.16f : k % T.segPerBeat.load() == 0 ? 0.07f : 0.025f)); g.drawVerticalLine ((int) sr.getX(), inner.getY(), inner.getBottom()); }
                 }
             }
-            if (pos >= 0) { g.setColour (Colours::white); g.fillRect (inner.getX() + inner.getWidth() * pos - 1, inner.getY() - 2, 2.0f, inner.getHeight() + 4); }
+            if (int ra, rb; T.repeating (ra, rb) && T.segCount() > 0)
+            {   // takrorlash chegaralari — sariq
+                const int ns = T.segCount(); g.setColour (az::yellow);
+                g.fillRect (xOfFrac ((double) ra / ns) - 1, inner.getY() - 3, 2.0f, inner.getHeight() + 6);
+                g.fillRect (xOfFrac ((double) (rb + 1) / ns) - 1, inner.getY() - 3, 2.0f, inner.getHeight() + 6);
+            }
+            if (pos >= 0) { g.setColour (Colours::white); g.fillRect (xOfFrac (pos) - 1, inner.getY() - 2, 2.0f, inner.getHeight() + 4); }
+            g.restoreState();
+            if (wZoom > 1.0)
+            {   // sariq oyna: butun loop ichida hozir ko'rinayotgan joy
+                const auto ov = overviewRect();
+                g.setColour (Colours::white.withAlpha (0.08f)); g.fillRoundedRectangle (ov, 2);
+                if (const int ns = T.segCount(); ns > 0)
+                    for (int k = 0; k < ns; ++k) if (T.mask[(size_t) k].load()) { g.setColour (Colours::white.withAlpha (0.5f)); g.fillRect (ov.getX() + ov.getWidth() * k / ns, ov.getY() + 1, jmax (1.0f, ov.getWidth() / ns), ov.getHeight() - 2); }
+                auto yw = Rectangle<float> (ov.getX() + ov.getWidth() * (float) wStart, ov.getY() - 1, ov.getWidth() / (float) wZoom, ov.getHeight() + 2);
+                g.setColour (az::yellow.withAlpha (0.25f)); g.fillRoundedRectangle (yw, 2);
+                g.setColour (az::yellow); g.drawRoundedRectangle (yw, 2, 1.2f);
+                label (g, String (wZoom, 1) + String::fromUTF8 ("\xc3\x97"), { inner.getRight() - 40, inner.getY() + 2, 36, 12 }, 9, az::yellow, Justification::centredRight, 800);
+            }
             const auto& it = T.item;
             String info = (editTarget >= 0 ? U ("TAHRIR: LOOP ") + String (editTarget + 1) + String::fromUTF8 ("  \xc2\xb7  ") : String()) + it.name;
             if (it.isLoop()) info << String::fromUTF8 ("  \xc2\xb7  ") << roundToInt (it.bpm) << String::fromUTF8 (" \xe2\x86\x92 ") << String (eng.curBpm.load(), 1) << " BPM";
@@ -749,10 +793,36 @@ private:
         auto& l = eng.lanes[i];
         if (! l.has || l.beats <= 0 || ! eng.playingNow.load()) return -1;
         const double b = l.beats * eng.mulFor (l);
+        if (int ra, rb; l.repeating (ra, rb))
+        {
+            const int ns = l.segCount(); const double rB = b * (rb - ra + 1) / ns;
+            return (float) ((ra + std::fmod (jmax (0.0, eng.ppqNow.load()), rB) / rB * (rb - ra + 1)) / ns);
+        }
         return (float) (std::fmod (jmax (0.0, eng.ppqNow.load()), b) / b);
     }
     int editTarget = -1, paintVal = -1, lastSeg = -1, dropLane = -1;
-    TextButton maskB, clearMaskB, allMaskB, editPrevB, moveB, leftB, rightB, resetMoveB;
+    TextButton maskB, clearMaskB, allMaskB, editPrevB, moveB, leftB, rightB, resetMoveB, repB;
+    // to'lqin ko'rinishi: kattalashtirish (Ctrl + g'ildirak) va sariq oyna
+    double wZoom = 1.0, wStart = 0.0; bool ovDrag = false;
+    double fracAt (float x) const { const auto in = waveInner(); return wStart + (x - in.getX()) / in.getWidth() / wZoom; }
+    float xOfFrac (double f) const { const auto in = waveInner(); return in.getX() + (float) ((f - wStart) * wZoom) * in.getWidth(); }
+    Rectangle<float> overviewRect() const { const auto in = waveInner(); return { in.getX(), in.getBottom() + 1.5f, in.getWidth(), 5.0f }; }
+    void clampView() { wZoom = jlimit (1.0, 32.0, wZoom); wStart = jlimit (0.0, 1.0 - 1.0 / wZoom, wStart); }
+    void mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w) override
+    {
+        const auto in = waveInner();
+        if (! in.contains (e.position) || ! target().has) { Component::mouseWheelMove (e, w); return; }
+        const float dy = w.deltaY != 0 ? w.deltaY : w.deltaX;
+        if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+        {   // sichqoncha turgan joy atrofida kattalashtirish / kichraytirish
+            const double f = fracAt (e.position.x);
+            wZoom *= dy > 0 ? 1.25 : 0.8; clampView();
+            wStart = f - (e.position.x - in.getX()) / in.getWidth() / wZoom; clampView();
+            azgate::trackT ("loops_zoom"); repaint(); return;
+        }
+        if (wZoom > 1.0) { wStart -= (double) dy * 0.25 / wZoom; clampView(); repaint(); return; }   // kattalashtirilganda — surish
+        Component::mouseWheelMove (e, w);
+    }
     // SURISH holati: sudrash boshidagi maska va manbalar
     std::vector<uint8_t> mvMask; std::vector<int16_t> mvSrc; int mvA = -1, mvB = -1, mvStart = -1, mvDelta = 0; bool moving = false;
     void snapshotMove()
