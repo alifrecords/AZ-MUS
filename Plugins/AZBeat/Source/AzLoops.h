@@ -50,13 +50,15 @@ inline File baseDir()
     return d;
 }
 
+inline int keyIndex (const String& key, bool& minor);
+inline String keyName (int idx, bool minor);
 // ----------------------------------------------------------------------------- katalog (onlayn + kesh)
 class Catalog : public ChangeBroadcaster
 {
 public:
     static constexpr const char* url = "https://raw.githubusercontent.com/alifrecords/AZ-Beats/main/library/catalog.json";
 
-    Catalog() { loadCache(); loadFeel(); }
+    Catalog() { loadCache(); loadFeel(); loadUserDirs(); }
     ~Catalog() override { alive.reset(); pool.removeAllJobs (true, 20000); }
 
     void refresh()
@@ -88,14 +90,108 @@ public:
     }
     bool isLoading() const { return loading.load(); }
     String getStatus() const { const ScopedLock sl (lock); return status; }
-    Array<Item> getItems() const { const ScopedLock sl (lock); return items; }
+    Array<Item> getItems() const { const ScopedLock sl (lock); auto a = items; a.addArray (userItems); return a; }
     Array<Pack> getPacks() const { const ScopedLock sl (lock); return packs; }
     int freeLimit() const { const ScopedLock sl (lock); return limit; }
     bool find (const String& id, Item& out) const
     {
         const ScopedLock sl (lock);
         for (auto& it : items) if (it.id == id) { out = it; return true; }
+        for (auto& it : userItems) if (it.id == id) { out = it; return true; }
         return false;
+    }
+    // ---- foydalanuvchining o'z papkalari (kompyuter / telefon): ichidagi loop va samplelar shu ro'yxatga qo'shiladi
+    static constexpr const char* localPrefix = "local:";
+    StringArray getUserDirs() const { const ScopedLock sl (lock); return userDirs; }
+    bool isScanning() const { return scanning.load() > 0; }
+    void addUserDir (const File& d)
+    {
+        if (! d.isDirectory()) return;
+        { const ScopedLock sl (lock); if (userDirs.contains (d.getFullPathName())) return; userDirs.add (d.getFullPathName()); }
+        saveUserDirs(); scanDir (d);
+    }
+    void removeUserDir (const String& path)
+    {
+        { const ScopedLock sl (lock); userDirs.removeString (path); const auto tag = "user:" + path;
+          for (int i = userItems.size(); --i >= 0;) if (userItems.getReference (i).pack == tag) userItems.remove (i); }
+        saveUserDirs(); sendChangeMessage();
+    }
+    void rescanUserDirs() { for (auto& d : getUserDirs()) scanDir (File (d)); }
+    // fayl nomidan BPM va tonallik: "Dutar Loop 117bpm Cm.wav", "AZ_90_F#min_perc.wav"
+    static void parseName (const String& nameIn, double& bpm, String& key)
+    {
+        bpm = 0; key = {};
+        const auto name = nameIn.replaceCharacters ("_-.()[]", "       ");
+        StringArray tk; tk.addTokens (name, " ", ""); tk.removeEmptyStrings();
+        for (int i = 0; i < tk.size() && bpm <= 0; ++i)
+        {
+            auto t = tk[i].toLowerCase();
+            if (t.endsWith ("bpm")) t = t.dropLastCharacters (3);
+            else if (i + 1 < tk.size() && tk[i + 1].equalsIgnoreCase ("bpm")) {}
+            else if (! t.containsOnly ("0123456789")) continue;
+            if (t.containsOnly ("0123456789.") && t.isNotEmpty()) { const double v = t.getDoubleValue(); if (v >= 60 && v <= 200) bpm = v; }
+        }
+        for (int i = 0; i < tk.size() && key.isEmpty(); ++i)
+        {
+            auto t = tk[i];
+            if (t.isEmpty() || t[0] < 'A' || t[0] > 'G') continue;
+            String root = t.substring (0, 1); int k = 1;
+            if (t.length() > 1 && (t[1] == '#' || t[1] == 'b')) { root += t.substring (1, 2); k = 2; }
+            auto rest = t.substring (k).toLowerCase();
+            const auto next = i + 1 < tk.size() ? tk[i + 1].toLowerCase() : String();
+            bool minor = false, ok = false;
+            if (rest == "m" || rest == "min" || rest == "minor") { minor = true; ok = true; }
+            else if (rest == "maj" || rest == "major") ok = true;
+            else if (rest.isEmpty() && (next == "minor" || next == "min")) { minor = true; ok = true; }
+            else if (rest.isEmpty() && (next == "major" || next == "maj")) ok = true;
+            else if (rest.isEmpty() && k == 2) ok = true;   // "F#", "Bb"
+            if (ok) { bool mi = false; const int idx = keyIndex (root, mi); if (idx >= 0) key = keyName (idx, minor); }
+        }
+    }
+    void scanDir (const File& dir)
+    {
+        ++scanning; sendChangeMessage();
+        pool.addJob ([this, dir, w = std::weak_ptr<bool> (alive)]
+        {
+            AudioFormatManager fm; fm.registerBasicFormats();
+            Array<Item> found;
+            const auto tag = "user:" + dir.getFullPathName();
+            int n = 0;
+            for (const auto& e : RangedDirectoryIterator (dir, true, "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg", File::findFiles))
+            {
+                if (w.expired() || ++n > 4000) break;
+                const auto f = e.getFile();
+                std::unique_ptr<AudioFormatReader> r (fm.createReaderFor (f));
+                if (r == nullptr || r->sampleRate <= 0) continue;
+                const double secs = (double) r->lengthInSamples / r->sampleRate;
+                Item it;
+                it.id = "user:" + String::toHexString (f.getFullPathName().hashCode64());
+                it.name = f.getFileNameWithoutExtension();
+                it.file = String (localPrefix) + f.getFullPathName();
+                it.pack = tag; it.isFree = true; it.size = f.getSize();
+                it.category = f.getParentDirectory() == dir ? dir.getFileName() : f.getParentDirectory().getFileName();
+                parseName (it.name, it.bpm, it.key);
+                if (it.bpm <= 0 && secs >= 1.6)   // BPM nomda yo'q: uzunlikdan (2/4/8/16 takt, 4/4) eng tabiiy tempo
+                {
+                    const double cands[] = { 1, 2, 4, 8, 16 }; double best = 0, bestErr = 1e9;
+                    for (auto b : cands) { const double bpm = b * 4 * 60.0 / secs; const double err = bpm < 70 || bpm > 180 ? 1e6 : std::abs (bpm - 110); if (err < bestErr) { bestErr = err; best = bpm; } }
+                    if (best > 0) it.bpm = std::round (best * 10) / 10;
+                }
+                if (it.bpm > 0) { const double bars = secs * it.bpm / 240.0; if (std::abs (bars - std::round (bars)) < 0.08 && std::round (bars) >= 1) it.bars = (int) std::round (bars); }
+                const auto low = (f.getFullPathName()).toLowerCase();
+                it.genre = low.contains ("perc") || low.contains ("drum") || low.contains ("kick") || low.contains ("hat") || low.contains ("snare") ? "Perkussiya" : String();
+                found.add (it);
+            }
+            MessageManager::callAsync ([this, found, tag, w]
+            {
+                if (w.expired()) return;
+                { const ScopedLock sl (lock);
+                  for (int i = userItems.size(); --i >= 0;) if (userItems.getReference (i).pack == tag) userItems.remove (i);
+                  userItems.addArray (found); }
+                --scanning;
+                sendChangeMessage();
+            });
+        });
     }
     StringArray categories() const
     {
@@ -112,12 +208,13 @@ public:
 
     File localFileFor (const Item& it) const
     {
+        if (it.file.startsWith (localPrefix)) return File (it.file.substring ((int) strlen (localPrefix)));
         auto ext = it.file.fromLastOccurrenceOf (".", true, false);
         if (ext.isEmpty()) ext = ".wav";
         auto d = baseDir().getChildFile ("Files"); d.createDirectory();
         return d.getChildFile (File::createLegalFileName (it.id) + ext);
     }
-    bool isCached (const Item& it) const { auto f = localFileFor (it); return f.existsAsFile() && (it.size <= 0 || f.getSize() == it.size); }
+    bool isCached (const Item& it) const { auto f = localFileFor (it); if (it.file.startsWith (localPrefix)) return f.existsAsFile(); return f.existsAsFile() && (it.size <= 0 || f.getSize() == it.size); }
     void ensureLocal (const Item& it, std::function<void (File)> done)
     {
         if (isCached (it)) { done (localFileFor (it)); return; }
@@ -194,6 +291,18 @@ private:
         if (azsvc::seal ("loops|" + text) == s.loadFileAsString().trim() && parse (text))
         { const ScopedLock sl (lock); status = String::fromUTF8 ("Oflayn kesh: ") + String (items.size()) + " ta"; }
     }
+    static File userDirsFile() { return baseDir().getChildFile ("user_folders.json"); }
+    void loadUserDirs()
+    {
+        auto v = JSON::parse (userDirsFile());
+        if (auto* a = v.getArray()) for (auto& x : *a) if (File (x.toString()).isDirectory()) userDirs.add (x.toString());
+        for (auto& d : userDirs) scanDir (File (d));
+    }
+    void saveUserDirs()
+    {
+        Array<var> a; for (auto& d : getUserDirs()) a.add (d);
+        userDirsFile().replaceWithText (JSON::toString (var (a)));
+    }
     void loadFeel()
     {
         auto v = JSON::parse (baseDir().getChildFile ("feel.json"));
@@ -232,6 +341,7 @@ private:
 
     mutable CriticalSection lock;
     Array<Item> items; Array<Pack> packs;
+    Array<Item> userItems; StringArray userDirs; std::atomic<int> scanning { 0 };
     String status;
     int limit = 10;
     std::map<String, float> feels;

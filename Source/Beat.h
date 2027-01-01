@@ -225,6 +225,7 @@ public:
         for (int i = 0; i < beat::numPads; ++i) { pad (i); padPos[i] = -1.0f; }
         if (! state.hasProperty ("seqOn")) { state.setProperty ("seqOn", true, nullptr); state.setProperty ("length", 16, nullptr); state.setProperty ("rate", 0, nullptr);
                                              state.setProperty ("swing", 0.0, nullptr); state.setProperty ("master", 0.0, nullptr); }
+        synthEng.runInsert = [this] (int l, float* a, float* b, int n) { processInserts (l, a, b, n); };
         rebuildAll();
         startTimerHz (12);
     }
@@ -234,6 +235,9 @@ public:
         for (auto& w : hostWins) w.reset();
         { const juce::ScopedLock sl (hostLock); for (auto& h : hosts) h.reset(); }
         for (auto& h : hostCur) h.reset();
+        for (auto& a : insWins) for (auto& w : a) w.reset();
+        { const juce::ScopedLock sl (hostLock); for (auto& a : insHosts) for (auto& h : a) h.reset(); }
+        for (auto& a : insCur) for (auto& h : a) h.reset();
         graveyard.clear();
         notifyListenersOfDeletion();
     }
@@ -376,6 +380,50 @@ public:
     static constexpr int numSlots = 12, trigLo = 24;   // C0..B0
     std::atomic<int> pendingSlot { -1 }, trigHeld { 0 };
     std::atomic<bool> recArm { false };
+    // ---- SYNTH: MIDI klaviaturadan jonli chalish va yozish (REC) — tanlangan trekka
+    std::atomic<int> synthArm { -1 };
+    std::atomic<int> soloRender { -1 };       // trekni alohida render qilish: faqat shu trek chalinadi          // qurollangan trek (-1 — yo'q): MIDI notalar shu trekka boradi
+    struct LiveEv { int pitch, vel, off; double at; };   // vel 0 — qo'yib yuborish
+    std::array<LiveEv, 256> liveEv {}; int numLive = 0;
+    struct RecNote { int part, layer, pitch, vel; double start, len; };
+    juce::AbstractFifo noteRecFifo { 512 }; std::array<RecNote, 512> recBuf {};
+    std::array<double, 128> heldAt {}; std::array<int, 128> heldVel {}, heldPart {}; std::array<bool, 128> held {};
+    std::atomic<int> recAdded { 0 };          // UI: yangi yozilgan notalar soni (qayta chizish uchun)
+    void pushRecNote (const RecNote& r)
+    {
+        int a1, m1, a2, m2; noteRecFifo.prepareToWrite (1, a1, m1, a2, m2);
+        if (m1 > 0) recBuf[(size_t) a1] = r; else if (m2 > 0) recBuf[(size_t) a2] = r;
+        noteRecFifo.finishedWrite (m1 + m2);
+    }
+    // yozilgan notalarni trekka qo'shish (xabar oqimida)
+    void drainRecNotes()
+    {
+        int a1, m1, a2, m2; noteRecFifo.prepareToRead (noteRecFifo.getNumReady(), a1, m1, a2, m2);
+        if (m1 + m2 == 0) return;
+        std::map<std::pair<int, int>, synth::NoteList> add;
+        auto take = [&] (const RecNote& r)
+        {
+            synth::Note n; n.pitch = r.pitch; n.vel = r.vel; n.start = (float) r.start; n.len = (float) juce::jmax (1.0 / 32.0, r.len);
+            add[{ r.part, r.layer }].push_back (n);
+        };
+        for (int i = 0; i < m1; ++i) take (recBuf[(size_t) (a1 + i)]);
+        for (int i = 0; i < m2; ++i) take (recBuf[(size_t) (a2 + i)]);
+        noteRecFifo.finishedRead (m1 + m2);
+        const double loopB = synthBars() * (double) juce::jmax (2, (int) synthTree().getProperty ("bpb", 4));
+        for (auto& [k, v] : add)
+        {
+            if (k.second >= synthTrackCount()) continue;
+            auto cur = synthNotes (k.first, k.second);
+            for (auto n : v)
+            {
+                if (n.start + n.len > loopB) n.len = (float) juce::jmax (1.0 / 32.0, loopB - n.start);
+                cur.push_back (n);
+            }
+            std::sort (cur.begin(), cur.end(), [] (const synth::Note& a, const synth::Note& b) { return a.start < b.start; });
+            setSynthNotes (k.first, k.second, cur);
+        }
+        recAdded += m1 + m2;
+    }
     int currentSlot() const { return juce::jlimit (0, numSlots - 1, (int) state.getProperty ("patSlot", 0)); }
     juce::ValueTree bank()
     {
@@ -496,9 +544,17 @@ public:
         if (fc.bufferForMidiMessages != nullptr)
         {
             if (fc.bufferForMidiMessages->isAllNotesOff) for (auto& v : voices) v.releasing = true;
+            const int arm = synthArm.load();
             for (auto& m : *fc.bufferForMidiMessages)
             {
                 const int nn = m.getNoteNumber();
+                if (arm >= 0 && (m.isNoteOn() || m.isNoteOff()))   // SYNTH trek qurollangan: klaviatura shu trekni chaladi
+                {
+                    if (numLive < (int) liveEv.size())
+                        liveEv[(size_t) numLive++] = { nn, m.isNoteOn() ? (int) m.getVelocity() : 0,
+                                                       juce::jlimit (0, n - 1, juce::roundToInt ((m.getTimeStamp() + fc.midiBufferOffset) * outRate)), 0.0 };
+                    continue;
+                }
                 if (nn >= trigLo && nn < trigLo + numSlots)   // Transfuser: nota diapazoni patternni tanlaydi (C0..B0)
                 {
                     if (m.isNoteOn()) { pendingSlot = nn - trigLo; trigHeld = trigHeld.load() + 1; }
@@ -684,6 +740,7 @@ public:
     {
         const int cnt = synthTrackCount();
         if (l < synth::numLayers || l >= cnt) return;
+        writeHostStates (state);   // VST effekt holatlari saqlanadi (insertlar qayta yaratiladi)
         dropHost (l);
         {
             const juce::ScopedLock sl (hostLock);
@@ -693,6 +750,7 @@ public:
         for (int k = l; k < synth::maxLayers - 1; ++k) { hostWins[(size_t) k] = std::move (hostWins[(size_t) k + 1]); hostError[(size_t) k] = hostError[(size_t) k + 1]; hostFailed[(size_t) k] = hostFailed[(size_t) k + 1]; }
         hostWins[synth::maxLayers - 1].reset(); hostError[synth::maxLayers - 1] = {}; hostFailed[synth::maxLayers - 1] = {};
         for (int k = l; k < synth::maxLayers; ++k) hostPending[(size_t) k] = {};   // yuklanayotganlari qayta so'raladi
+        for (int k = l; k < synth::maxLayers; ++k) for (int s2 = 0; s2 < numIns; ++s2) { dropInsert (k, s2); insFailed[(size_t) k][(size_t) s2] = {}; }   // qayta yaratiladi (holati treeda)
         auto t = synthTree();
         for (int i = t.getNumChildren(); --i >= 0;)
         {
@@ -804,9 +862,28 @@ public:
         gp.mood = juce::jlimit (0, synth::numMoods - 1, (int) t["mood"]); gp.seed = (int) t["seed"]; gp.beat = info;
         if (! (bool) synthLayer (synth::lBass).getProperty ("lock", true)) gp.beat.kicks.clear();
         if (! (bool) synthLayer (synth::lPluck).getProperty ("lock", true)) gp.beat.hats.clear();
-        auto pr = intList (t["prog"], 0); for (int i = 0; i < 4; ++i) gp.prog[i] = pr[i];
+        readProg (t, gp);
         gp.bars = synthBars();
         return gp;
+    }
+    // akkordlar ketma-ketligi (har takt uchun, 16 tagacha): "prog" = "0,5,2,6[,...]"
+    static void readProg (const juce::ValueTree& t, synth::GenParams& gp)
+    {
+        juce::StringArray a; a.addTokens (t["prog"].toString(), ",", ""); a.removeEmptyStrings();
+        gp.progLen = juce::jlimit (1, synth::maxProg, a.size());
+        if (a.isEmpty()) { gp.progLen = 4; return; }
+        for (int i = 0; i < synth::maxProg; ++i) gp.prog[i] = juce::jlimit (0, 6, a[i % gp.progLen].getIntValue());
+    }
+    // takt soni oshganda akkordlar ro'yxati ham shu uzunlikkacha (takrorlab) kengayadi — har taktni alohida o'zgartirish mumkin
+    void extendProg (int bars)
+    {
+        auto t = synthTree();
+        juce::StringArray a; a.addTokens (t["prog"].toString(), ",", ""); a.removeEmptyStrings();
+        if (a.isEmpty()) a.addArray ({ "0", "5", "2", "6" });
+        const int n = a.size();
+        if (n >= bars) return;
+        for (int i = n; i < juce::jmin (bars, synth::maxProg); ++i) a.add (a[i % n]);
+        t.setProperty ("prog", a.joinIntoString (","), um());
     }
     // notalar maydoni uzunligi (takt): 1, 2, 4, 8, 16
     int synthBars() { const int b = (int) synthTree().getProperty ("bars", synth::loopBars); return b == 1 || b == 2 || b == 8 || b == 16 ? b : 4; }
@@ -826,6 +903,7 @@ public:
                 t.setProperty (noteKey (part, l), synth::notesToString (r), um());
             }
         t.setProperty ("bars", nb, um());
+        if (nb > old) extendProg (nb);
     }
     void synthGenerateTrack (int l) { writeTrackNotes (l, synthGenParams (analyseBeat()), l < synth::numLayers); }
     int synthArp (int l)
@@ -875,14 +953,15 @@ public:
         gp.mood = juce::jlimit (0, synth::numMoods - 1, (int) t["mood"]); gp.seed = (int) t["seed"]; gp.beat = info;
         if (! (bool) synthLayer (synth::lBass).getProperty ("lock", true)) gp.beat.kicks.clear();
         if (! (bool) synthLayer (synth::lPluck).getProperty ("lock", true)) gp.beat.hats.clear();
-        if (keepProg) { auto pr = intList (t["prog"], 0); for (int i = 0; i < 4; ++i) gp.prog[i] = pr[i]; }
-        else { for (int i = 0; i < 4; ++i) gp.prog[i] = synth::genres[g].prog[gp.mood][i]; }
-        juce::StringArray ps; for (int i = 0; i < 4; ++i) ps.add (juce::String (gp.prog[i]));
+        if (keepProg) readProg (t, gp);
+        else { gp.progLen = juce::jmax (4, synthBars()); for (int i = 0; i < synth::maxProg; ++i) gp.prog[i] = synth::genres[g].prog[gp.mood][i % 4]; }
+        juce::StringArray ps; for (int i = 0; i < gp.progLen; ++i) ps.add (juce::String (gp.prog[i]));
         gp.arp = synthArp (synth::lArp); if (gp.arp >= 100) gp.arp = 0;
         gp.bars = synthBars();
         auto song = synth::generate (gp);
         edit.getUndoManager().beginNewTransaction ("AZ SYNTH");
         t.setProperty ("prog", ps.joinIntoString (","), um());
+        t.removeProperty ("progX", um());   // qayta yaratilganda xromatik akkordlar lad akkordlariga qaytadi
         for (int part = 0; part < synth::numParts; ++part)
             for (int l = 0; l < synth::numLayers; ++l)
                 t.setProperty ("n" + juce::String (part) + "_" + juce::String (l), synth::notesToString (song.notes[part][l]), um());
@@ -1046,7 +1125,7 @@ public:
         float duck = 0; bool allOff = false;
         ~SynthHost() { if (inst) inst->releaseResources(); }
     };
-    struct VstEntry { juce::String name, format, id; };
+    struct VstEntry { juce::String name, format, id; int kind = 0; };   // kind: 0 — noma'lum, 1 — instrument, 2 — effekt
     juce::AudioPluginFormatManager& pluginFormats()
     {
         if (fmtMgr == nullptr)
@@ -1071,15 +1150,85 @@ public:
             const bool au = f->getName() == "AudioUnit";
             for (auto& id : f->searchPathsForPlugins (f->getDefaultLocationsToSearch(), true, false))
             {
-                if (au && ! id.contains ("aumu")) continue;   // AU: faqat instrumentlar
                 juce::String nm = au ? f->getNameOfPluginFromIdentifier (id) : juce::File (id).getFileNameWithoutExtension();
                 if (nm.isEmpty()) nm = id;
                 if (nm.startsWithIgnoreCase ("AZ BEAT")) continue;
-                vstList.push_back ({ nm, f->getName(), id });
+                int kind = 0;
+                if (au) kind = id.contains ("aumu") ? 1 : (id.contains ("aufx") || id.contains ("aumf")) ? 2 : 0;
+                else kind = vstKind (id);
+                vstList.push_back ({ nm, f->getName(), id, kind });
             }
         }
         std::sort (vstList.begin(), vstList.end(), [] (const VstEntry& a, const VstEntry& b) { return a.name.compareNatural (b.name) < 0; });
         return vstList;
+    }
+    // VST3 turi: avval plagin ichidagi moduleinfo.json (yangi VST3), bo'lmasa — avval tekshirilgan natija (kesh)
+    static juce::File vstKindFile()
+    {
+        auto d = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Azimxodjayev Music").getChildFile ("AZ BEAT");
+        d.createDirectory(); return d.getChildFile ("vst_kinds.json");
+    }
+    juce::var& vstKindCache() { if (! kindCacheLoaded) { kindCache = juce::JSON::parse (vstKindFile()); if (! kindCache.isObject()) kindCache = new juce::DynamicObject(); kindCacheLoaded = true; } return kindCache; }
+    int vstKind (const juce::String& id)
+    {
+        const juce::File f (id);
+        auto mi = f.getChildFile ("Contents").getChildFile ("Resources").getChildFile ("moduleinfo.json");
+        if (mi.existsAsFile())
+        {
+            auto v = juce::JSON::parse (mi);
+            bool inst = false, fx = false;
+            if (auto* cls = v["Classes"].getArray())
+                for (auto& c : *cls)
+                    if (c["Category"].toString() == "Audio Module Class")
+                        if (auto* sc = c["Sub Categories"].getArray())
+                            for (auto& x : *sc) { const auto t = x.toString(); if (t.containsIgnoreCase ("Instrument")) inst = true; if (t.containsIgnoreCase ("Fx")) fx = true; }
+            if (inst) return 1;
+            if (fx) return 2;
+        }
+        const auto key = f.getFullPathName() + "|" + juce::String (f.getLastModificationTime().toMilliseconds());
+        return (int) vstKindCache().getProperty (key, 0);
+    }
+    // noma'lum VST3 turlarini fonda aniqlash (har plagin bir marta; qulab tushgani keyingi safar o'tkazib yuboriladi)
+    std::atomic<int> kindScanLeft { 0 };
+    void classifyUnknownVsts()
+    {
+        if (kindScanRunning.exchange (true)) return;
+        std::vector<juce::String> todo;
+        for (auto& e : vstList) if (e.kind == 0 && e.format == "VST3") todo.push_back (e.id);
+        if (todo.empty()) { kindScanRunning = false; return; }
+        kindScanLeft = (int) todo.size();
+        juce::Thread::launch ([this, todo, w = std::weak_ptr<int> (aliveToken)]
+        {
+            auto pedal = vstKindFile().getSiblingFile ("vst_scanning.txt");
+            juce::StringArray crashed; if (pedal.existsAsFile()) crashed.addLines (pedal.loadFileAsString());
+            for (auto& id : todo)
+            {
+                if (w.expired()) return;
+                const juce::File f (id);
+                const auto key = f.getFullPathName() + "|" + juce::String (f.getLastModificationTime().toMilliseconds());
+                int kind = 3;   // 3 — aniqlab bo'lmadi
+                if (! crashed.contains (id))
+                {
+                    pedal.replaceWithText (id);
+                    juce::OwnedArray<juce::PluginDescription> d;
+                   #if JUCE_PLUGINHOST_VST3
+                    juce::VST3PluginFormat vst3; vst3.findAllTypesForFile (d, id);
+                   #endif
+                    bool inst = false; for (auto* x : d) inst |= x->isInstrument;
+                    kind = d.isEmpty() ? 3 : inst ? 1 : 2;
+                    pedal.deleteFile();
+                }
+                juce::MessageManager::callAsync ([this, key, id, kind, w]
+                {
+                    if (w.expired()) return;
+                    if (auto* o = vstKindCache().getDynamicObject()) o->setProperty (key, kind);
+                    vstKindFile().replaceWithText (juce::JSON::toString (vstKindCache()));
+                    for (auto& e : vstList) if (e.id == id) e.kind = kind;
+                    --kindScanLeft;
+                });
+            }
+            kindScanRunning = false;
+        });
     }
     // tanlangan fayldan instrument(lar) tavsifi — faqat shu plagin o'qiladi
     juce::OwnedArray<juce::PluginDescription> describePlugin (const juce::String& format, const juce::String& id)
@@ -1091,6 +1240,125 @@ public:
         for (auto* d : all) if (d->isInstrument) r.add (new juce::PluginDescription (*d));
         if (r.isEmpty()) for (auto* d : all) r.add (new juce::PluginDescription (*d));   // instrument belgisi bo'lmasa ham
         return r;
+    }
+    juce::OwnedArray<juce::PluginDescription> describeEffect (const juce::String& format, const juce::String& id)
+    {
+        juce::OwnedArray<juce::PluginDescription> all, r;
+        for (auto* f : pluginFormats().getFormats())
+            if (format.isEmpty() || f->getName() == format)
+                if (f->fileMightContainThisPluginType (id)) f->findAllTypesForFile (all, id);
+        for (auto* d : all) if (! d->isInstrument) r.add (new juce::PluginDescription (*d));
+        if (r.isEmpty()) for (auto* d : all) r.add (new juce::PluginDescription (*d));
+        return r;
+    }
+    // ---- VST effekt insertlari (har trekda 2 ta, Effect oynasida): AZ effektlaridan oldin
+    static constexpr int numIns = 2;
+    static juce::String insKey (int s, const char* what) { return "ins" + juce::String (s + 1) + what; }
+    void setInsert (int l, int s, const juce::PluginDescription* d)
+    {
+        auto c = synthLayer (l);
+        dropInsert (l, s);
+        insFailed[(size_t) l][(size_t) s] = {};
+        if (d == nullptr) { c.removeProperty (insKey (s, "Desc"), nullptr); c.removeProperty (insKey (s, "State"), nullptr); c.removeProperty (insKey (s, "Name"), nullptr); }
+        else if (auto x = d->createXml())
+        {
+            c.setProperty (insKey (s, "Desc"), x->toString (juce::XmlElement::TextFormat().singleLine().withoutHeader()), nullptr);
+            c.removeProperty (insKey (s, "State"), nullptr); c.setProperty (insKey (s, "Name"), d->name, nullptr); c.setProperty (insKey (s, "Byp"), false, nullptr);
+        }
+        syncInserts();
+    }
+    juce::String insertName (int l, int s) { return synthLayer (l)[insKey (s, "Name")].toString(); }
+    bool insertBypassed (int l, int s) { return (bool) synthLayer (l)[insKey (s, "Byp")]; }
+    void setInsertBypass (int l, int s, bool b) { synthLayer (l).setProperty (insKey (s, "Byp"), b, nullptr); insByp[(size_t) l][(size_t) s] = b; }
+    int insertStatus (int l, int s)   // 0 yo'q, 1 yuklanmoqda, 2 tayyor, 3 xato
+    {
+        if (insertName (l, s).isEmpty()) return 0;
+        { const juce::ScopedLock sl (hostLock); if (insHosts[(size_t) l][(size_t) s] && insHosts[(size_t) l][(size_t) s]->inst) return 2; }
+        return insFailed[(size_t) l][(size_t) s].isNotEmpty() ? 3 : 1;
+    }
+    void showInsertWindow (int l, int s)
+    {
+        std::shared_ptr<SynthHost> h; { const juce::ScopedLock sl (hostLock); h = insHosts[(size_t) l][(size_t) s]; }
+        if (h == nullptr || h->inst == nullptr) return;
+        auto& w = insWins[(size_t) l][(size_t) s];
+        if (w == nullptr)
+        {
+            w = std::make_unique<HostWindow> (juce::String::fromUTF8 ("AZ BEAT Â· ") + synthTrackName (l) + juce::String::fromUTF8 (" Â· FX ") + juce::String (s + 1) + juce::String::fromUTF8 (" Â· ") + h->name);
+            juce::AudioProcessorEditor* ed = h->inst->hasEditor() ? h->inst->createEditorIfNeeded() : nullptr;
+            if (ed == nullptr) ed = new juce::GenericAudioProcessorEditor (*h->inst);
+            w->setContentOwned (ed, true); w->setResizable (ed->isResizable(), false); w->setAlwaysOnTop (true);
+            w->centreWithSize (w->getWidth(), w->getHeight());
+        }
+        w->setVisible (true); w->toFront (true);
+    }
+    void dropInsert (int l, int s)
+    {
+        insWins[(size_t) l][(size_t) s].reset();
+        insPending[(size_t) l][(size_t) s] = {};
+        std::shared_ptr<SynthHost> old;
+        { const juce::ScopedLock sl (hostLock); old = std::move (insHosts[(size_t) l][(size_t) s]); }
+        if (old) graveyard.push_back (std::move (old));
+    }
+    void syncInserts()
+    {
+        const int cnt = synthTrackCount();
+        for (int l = 0; l < synth::maxLayers; ++l)
+            for (int s = 0; s < numIns; ++s)
+            {
+                juce::String want;
+                if (l < cnt) { auto c = synthLayer (l); want = c[insKey (s, "Desc")].toString(); insByp[(size_t) l][(size_t) s] = (bool) c[insKey (s, "Byp")]; }
+                std::shared_ptr<SynthHost> cur; { const juce::ScopedLock sl (hostLock); cur = insHosts[(size_t) l][(size_t) s]; }
+                const juce::String have = cur ? cur->key : insPending[(size_t) l][(size_t) s];
+                if (want == have) continue;
+                if (want.isEmpty()) { dropInsert (l, s); continue; }
+                if (want == insFailed[(size_t) l][(size_t) s]) continue;
+                createInsert (l, s, want);
+            }
+    }
+    void createInsert (int l, int s, const juce::String& descXml)
+    {
+        juce::PluginDescription d;
+        auto x = juce::parseXML (descXml);
+        if (x == nullptr || ! d.loadFromXml (*x)) { insFailed[(size_t) l][(size_t) s] = descXml; return; }
+        dropInsert (l, s);
+        insPending[(size_t) l][(size_t) s] = descXml;
+        const double sr = outRate; const int bs = hostBlock;
+        pluginFormats().createPluginInstanceAsync (d, sr, bs, [this, l, s, descXml, sr, bs, w = std::weak_ptr<int> (aliveToken)] (std::unique_ptr<juce::AudioPluginInstance> inst, const juce::String&)
+        {
+            if (w.expired() || insPending[(size_t) l][(size_t) s] != descXml) return;
+            insPending[(size_t) l][(size_t) s] = {};
+            if (inst == nullptr) { insFailed[(size_t) l][(size_t) s] = descXml; return; }
+            auto h = std::make_shared<SynthHost>();
+            h->key = descXml; h->name = inst->getName();
+            inst->enableAllBuses();
+            inst->setRateAndBufferSizeDetails (sr, bs);
+            const auto st = synthLayer (l)[insKey (s, "State")].toString();
+            if (st.isNotEmpty()) { juce::MemoryBlock mb; if (mb.fromBase64Encoding (st)) inst->setStateInformation (mb.getData(), (int) mb.getSize()); }
+            inst->prepareToPlay (sr, bs);
+            inst->setPlayHead (&hostPlayHead);
+            h->buf.setSize (juce::jmax (2, inst->getTotalNumInputChannels(), inst->getTotalNumOutputChannels()), bs);
+            h->midi.ensureSize (256);
+            h->inst = std::move (inst);
+            std::shared_ptr<SynthHost> old;
+            { const juce::ScopedLock sl (hostLock); old = std::move (insHosts[(size_t) l][(size_t) s]); insHosts[(size_t) l][(size_t) s] = h; }
+            if (old) graveyard.push_back (std::move (old));
+        });
+    }
+    // audio oqimi: trek buferi insertlardan o'tadi
+    void processInserts (int l, float* a, float* b, int n)
+    {
+        for (int s = 0; s < numIns; ++s)
+        {
+            auto* h = insCur[(size_t) l][(size_t) s].get();
+            if (h == nullptr || h->inst == nullptr || insByp[(size_t) l][(size_t) s].load() || n > h->buf.getNumSamples()) continue;
+            juce::AudioBuffer<float> view (h->buf.getArrayOfWritePointers(), h->buf.getNumChannels(), n);
+            view.clear();
+            view.copyFrom (0, 0, a, n); view.copyFrom (1, 0, b, n);
+            h->inst->processBlock (view, h->midi);
+            h->midi.clear();
+            const float* oa = view.getReadPointer (0); const float* ob = view.getReadPointer (1);
+            for (int i = 0; i < n; ++i) if (std::isfinite (oa[i]) && std::isfinite (ob[i])) { a[i] = oa[i]; b[i] = ob[i]; }
+        }
     }
     void setSynthVst (int l, const juce::PluginDescription& d)
     {
@@ -1143,6 +1411,14 @@ public:
             juce::MemoryBlock mb; h->inst->getStateInformation (mb);
             for (auto c : sy) if (c.hasType (SLAYER) && (int) c["idx"] == l) c.setProperty ("vstState", mb.toBase64Encoding(), nullptr);
         }
+        for (int l = 0; l < synth::maxLayers; ++l)
+            for (int s = 0; s < numIns; ++s)
+            {
+                std::shared_ptr<SynthHost> h; { const juce::ScopedLock sl (hostLock); h = insHosts[(size_t) l][(size_t) s]; }
+                if (h == nullptr || h->inst == nullptr) continue;
+                juce::MemoryBlock mb; h->inst->getStateInformation (mb);
+                for (auto c : sy) if (c.hasType (SLAYER) && (int) c["idx"] == l) c.setProperty (insKey (s, "State"), mb.toBase64Encoding(), nullptr);
+            }
     }
 
 private:
@@ -1159,6 +1435,11 @@ private:
     std::array<std::atomic<float>, synth::maxLayers> hostPeak {};
     std::vector<std::shared_ptr<SynthHost>> graveyard;   // audio oqimi qo'yib yuborgach xabar oqimida o'chiriladi
     juce::CriticalSection hostLock;
+    std::array<std::array<std::shared_ptr<SynthHost>, 2>, synth::maxLayers> insHosts, insCur;
+    std::array<std::array<juce::String, 2>, synth::maxLayers> insPending, insFailed;
+    std::array<std::array<std::unique_ptr<HostWindow>, 2>, synth::maxLayers> insWins;
+    std::array<std::array<std::atomic<bool>, 2>, synth::maxLayers> insByp {};
+    juce::var kindCache; bool kindCacheLoaded = false; std::atomic<bool> kindScanRunning { false };
     std::shared_ptr<int> aliveToken = std::make_shared<int> (1);
     int hostBlock = 2048;
     std::shared_ptr<const synth::Snap> rtSnap;
@@ -1195,6 +1476,7 @@ private:
             if (want == hostFailed[(size_t) l]) continue;
             createHost (l, want);
         }
+        syncInserts();
     }
     void createHost (int l, const juce::String& descXml)
     {
@@ -1291,6 +1573,7 @@ private:
     void valueTreeChildRemoved (juce::ValueTree& a, juce::ValueTree& b, int i) override { te::Plugin::valueTreeChildRemoved (a, b, i); dirty = true; }
     void timerCallback() override
     {
+        drainRecNotes();   // SYNTH: MIDI klaviaturadan yozilgan notalar
         // yozilgan zarblar (● REC) -> pattern
         {
             int a1, m1, a2, m2; recFifo.prepareToRead (recFifo.getNumReady(), a1, m1, a2, m2);
@@ -1452,15 +1735,73 @@ private:
         synthSnap = ss;
     }
     // audio oqimi: synth notalarini rejalash (DAW o'ynayotganda) va UI tinglash
+    // jonli MIDI: tanlangan trekda chalinadi; transport yurayotganda notalar takt/bo'limdagi o'rniga yoziladi
+    void runLive (const te::PluginRenderContext& fc, const std::shared_ptr<const synth::Snap>& ss, int n)
+    {
+        const int l = synthArm.load();
+        if (numLive == 0) return;
+        const int cnt = numLive; numLive = 0;
+        if (ss == nullptr || l < 0 || l >= ss->count) return;
+        const auto& L = ss->layers[l];
+        const double bpm = bpmCache.load();
+        const double b0 = fc.editTime.getStart().inSeconds() * bpm / 60.0;
+        const double barB = ss->bpb, loopB = ss->bars * barB, songB = synth::songBars() * barB;
+        // mutlaq zarb -> (bo'lim qismi, halqa ichidagi zarb)
+        auto where = [&] (double at, int& part) -> double
+        {
+            if (! ss->songMode) { part = synth::sections[juce::jlimit (0, synth::numSections - 1, ss->preview)].part; return std::fmod (at, loopB); }
+            double x = std::fmod (at, songB), sA = 0;
+            for (int si = 0; si < synth::numSections; ++si)
+            {
+                const double sE = sA + synth::sections[si].bars * barB;
+                if (x < sE) { part = synth::sections[si].part; return std::fmod (x - sA, loopB); }
+                sA = sE;
+            }
+            part = 0; return 0;
+        };
+        for (int i = 0; i < cnt; ++i)
+        {
+            const auto e = liveEv[(size_t) i];
+            const int p = juce::jlimit (0, 127, e.pitch);
+            const double at = b0 + e.off / outRate * bpm / 60.0;
+            if (e.vel > 0)
+            {
+                if (L.src == synth::srcVst) hostNoteOn (l, p, e.vel, e.off, 60.0 * outRate);
+                else synthEng.noteOn (l, L, p, e.vel, e.off, 60.0 * outRate);
+                held[(size_t) p] = fc.isPlaying; heldVel[(size_t) p] = e.vel; heldAt[(size_t) p] = at;
+            }
+            else
+            {
+                if (L.src == synth::srcVst) hostNoteOff (l, p, e.off);
+                else synthEng.noteOff (l, p, e.off);
+                if (held[(size_t) p] && fc.isPlaying)
+                {
+                    int part = 0; const double st = where (heldAt[(size_t) p], part);
+                    pushRecNote ({ part, l, p, heldVel[(size_t) p], st, juce::jmin (at - heldAt[(size_t) p], loopB) });
+                }
+                held[(size_t) p] = false;
+            }
+        }
+    }
+    void hostNoteOff (int l, int pitch, int off)
+    {
+        auto* h = hostCur[(size_t) l].get(); if (h == nullptr || h->inst == nullptr) return;
+        for (int i = 0; i < h->numOffs; ++i)
+            if (h->offs[(size_t) i].pitch == pitch) { h->offs[(size_t) i] = h->offs[(size_t) --h->numOffs]; break; }
+        h->midi.addEvent (juce::MidiMessage::noteOff (1, juce::jlimit (0, 127, pitch)), off);
+    }
     void runSynth (const te::PluginRenderContext& fc, int n)
     {
         std::shared_ptr<const synth::Snap> ss;
         { const juce::SpinLock::ScopedTryLockType l (snapLock); if (l.isLocked()) ss = synthSnap; }
         if (ss == nullptr) ss = rtSnap;
         rtSnap = ss;
-        { const juce::ScopedTryLock sl (hostLock); if (sl.isLocked()) hostCur = hosts; }
+        { const juce::ScopedTryLock sl (hostLock); if (sl.isLocked()) { hostCur = hosts; insCur = insHosts; } }
+        for (int l = 0; l < synth::maxLayers; ++l)
+            synthEng.insOn[l] = (insCur[(size_t) l][0] != nullptr && ! insByp[(size_t) l][0].load()) || (insCur[(size_t) l][1] != nullptr && ! insByp[(size_t) l][1].load());
         hostPlayHead.bpm = bpmCache.load(); hostPlayHead.playing = fc.isPlaying; hostPlayHead.bpb = ss != nullptr ? ss->bpb : 4;
         hostPlayHead.ppq = fc.editTime.getStart().inSeconds() * hostPlayHead.bpm / 60.0;
+        runLive (fc, ss, n);
         {
             int a1, m1, a2, m2; synthFifo.prepareToRead (synthFifo.getNumReady(), a1, m1, a2, m2);
             auto play = [&] (int code)
@@ -1492,7 +1833,9 @@ private:
             for (int l = 0; l < ss->count; ++l)
             {
                 const auto& L = ss->layers[l];
-                if ((L.role >= 0 && ! (S.mask >> L.role & 1)) || ! L.on || L.mute || (ss->anySolo && ! L.solo) || ! azgate::synthLayerAllowed (l)) continue;
+                const int only = soloRender.load();
+                if (only >= 0) { if (l != only || (L.role >= 0 && ! (S.mask >> L.role & 1)) || ! azgate::synthLayerAllowed (l)) continue; }
+                else if ((L.role >= 0 && ! (S.mask >> L.role & 1)) || ! L.on || L.mute || (ss->anySolo && ! L.solo) || ! azgate::synthLayerAllowed (l)) continue;
                 for (auto& nt : ss->notes[S.part][l])
                 {
                     double shift = 0;

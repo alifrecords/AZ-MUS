@@ -410,9 +410,10 @@ public:
         auto d = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("AZ BEAT Bounce");
         d.createDirectory(); return d;
     }
-    bool startBounce (int bars, bool song)
+    bool startBounce (int bars, bool song, int track = -1)
     {
         if (bounceRunning.load() || plugin == nullptr || sampleRate <= 0) return false;
+        if (track >= plugin->synthTrackCount()) return false;
         auto st = plugin->synthTree();
         const bool prevSong = (bool) st.getProperty ("songMode", false);
         if (song) { st.setProperty ("songMode", true, nullptr); plugin->rebuildForTest(); bars = synth::songBars(); }
@@ -420,12 +421,14 @@ public:
         const int bpb = juce::jmax (2, (int) st.getProperty ("bpb", 4));
         const double beats = bars * (double) bpb, sr = sampleRate;
         const juce::int64 total = (juce::int64) (beats * 60.0 / bpm * sr + 2.5 * sr);   // + 2.5 s dum (reverb, delay)
-        auto f = bounceDir().getNonexistentChildFile ("AZ BEAT Mix " + juce::String (juce::roundToInt (bpm)) + " BPM " + juce::String (bars) + " takt "
+        const auto base = track >= 0 ? "AZ BEAT " + juce::File::createLegalFileName (plugin->synthTrackName (track)) + " " : juce::String ("AZ BEAT Mix ");
+        auto f = bounceDir().getNonexistentChildFile (base + juce::String (juce::roundToInt (bpm)) + " BPM " + juce::String (bars) + " takt "
                                                       + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M"), ".wav", false);
         suspendProcessing (true);
         bounceRunning = true; bounceCancel = false; bounceProgress = 0.0f;
-        azgate::track (song ? "bounce_song" : "bounce");
-        juce::Thread::launch ([this, total, beats, bpm, sr, f, song, prevSong]
+        azgate::track (track >= 0 ? "bounce_track" : song ? "bounce_song" : "bounce");
+        plugin->soloRender = track;
+        juce::Thread::launch ([this, total, beats, bpm, sr, f, song, prevSong, track]
         {
             bool ok = false;
             if (auto os = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
@@ -446,15 +449,19 @@ public:
                             auto m = juce::MidiMessage::noteOn (1, beat::firstNote + pad, (juce::uint8) juce::jlimit (1, 127, vel));
                             m.setTimeStamp (off / sampleRate); midi.messages.push_back (m);
                         });
-                        plugin->gateBeat = secActive (0); plugin->gateSynth = secActive (1);
+                        if (track >= 0) { plugin->gateBeat = false; plugin->gateSynth = true; midi.clear(); }   // faqat shu SYNTH treki
+                        else { plugin->gateBeat = secActive (0); plugin->gateSynth = secActive (1); }
                         te::PluginRenderContext rc;
                         rc.destBuffer = &tmp; rc.bufferStartSample = 0; rc.bufferNumSamples = n;
                         rc.bufferForMidiMessages = &midi; rc.midiBufferOffset = 0;
                         const double t0 = ppq * 60.0 / bpm; rc.editTime = { { t0 }, { t0 + n / sr } }; rc.isPlaying = play;
                         plugin->applyToBuffer (rc);
-                        if (! dj.neutral() && secActive (2)) dj.process (tmp, n, bpm, ppq, play);
-                        if (secActive (3)) loops.process (tmp, n, bpm, ppq, play);
-                        mst.process (tmp, n);
+                        if (track < 0)
+                        {
+                            if (! dj.neutral() && secActive (2)) dj.process (tmp, n, bpm, ppq, play);
+                            if (secActive (3)) loops.process (tmp, n, bpm, ppq, play);
+                            mst.process (tmp, n);
+                        }
                         w->writeFromAudioSampleBuffer (tmp, 0, n);
                         ppq += n / sr * bpm / 60.0; done += n;
                         bounceProgress = (float) done / (float) total;
@@ -466,6 +473,7 @@ public:
             {
                 if (auto* p = safe.get())
                 {
+                    if (p->plugin) p->plugin->soloRender = -1;
                     if (song && p->plugin) { p->plugin->synthTree().setProperty ("songMode", prevSong, nullptr); p->plugin->rebuildForTest(); }
                     p->suspendProcessing (false);
                     p->bounceProgress = -1.0f;
@@ -579,7 +587,7 @@ struct BounceChip : public juce::Component, public juce::SettableTooltipClient
         if (pr >= 0) { g.setColour (col.withAlpha (0.45f)); g.fillRoundedRectangle (r.withWidth (r.getWidth() * pr), 5); }
         g.setColour (col.withAlpha (0.75f)); g.drawRoundedRectangle (r, 5, 1);
         const juce::String t = pr >= 0 ? juce::String ("BOUNCE ") + juce::String (juce::roundToInt (pr * 100)) + "%"
-                             : ready ? juce::String::fromUTF8 ("MIX \xe2\x87\xa9 \xe2\x96\xbe") : juce::String::fromUTF8 ("BOUNCE \xe2\x96\xbe");
+                             : ready ? juce::String::fromUTF8 (file().getFileName().startsWith ("AZ BEAT Mix") ? "MIX \xe2\x87\xa9 \xe2\x96\xbe" : "TREK \xe2\x87\xa9 \xe2\x96\xbe") : juce::String::fromUTF8 ("BOUNCE \xe2\x96\xbe");
         label (g, t, r, 10.5f, col.brighter (0.4f), juce::Justification::centred, 800);
     }
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
@@ -676,7 +684,7 @@ public:
         proc.onBounceDone = [safe = juce::Component::SafePointer<AzBeatEditorWindow> (this)] (juce::File f)
         {
             if (auto* w = safe.getComponent())
-                w->toast (juce::String::fromUTF8 ("BOUNCE tayyor: ") + f.getFileName() + juce::String::fromUTF8 (" \xe2\x80\x94 \"MIX\" tugmasini DAW trekiga sudrang"));
+                w->toast (juce::String::fromUTF8 ("BOUNCE tayyor: ") + f.getFileName() + juce::String::fromUTF8 (" \xe2\x80\x94 yuqoridagi tugmani DAW trekiga sudrang"));
         };
         addAndMakeVisible (licB); licB.getProperties().set ("radius", 5.0f); licB.setWantsKeyboardFocus (false);
         licB.onClick = [this] { azgate::track ("account_open"); showAccount ({}); };
@@ -875,6 +883,13 @@ private:
             synthView = std::make_unique<az::SynthEditor> (*proc.plugin);
             synthView->onBeatChanged = [this] { if (content) content->refresh(); };
             synthView->onOpenLoops = [this] { showTab (3); };
+            synthView->onRenderTrack = [this] (int l, bool song)
+            {
+                if (proc.bounceRunning.load()) { toast (juce::String::fromUTF8 ("Render davom etmoqda\xe2\x80\xa6")); return; }
+                const bool ok = proc.startBounce (song ? 0 : proc.plugin->synthBars(), song, l);
+                toast (ok ? juce::String::fromUTF8 ("Render: ") + proc.plugin->synthTrackName (l) + juce::String::fromUTF8 (" \xe2\x80\x94 tayyor bo'lgach yuqoridagi \"TREK\" tugmasini DAW trekiga sudrang")
+                          : juce::String::fromUTF8 ("Render boshlanmadi"));
+            };
             stage().addChildComponent (*synthView);
             azgate::track ("synth_open");
         }

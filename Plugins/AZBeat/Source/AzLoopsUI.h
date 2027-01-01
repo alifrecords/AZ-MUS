@@ -188,7 +188,7 @@ public:
         g.setColour (Colour (0xff3ddcc8)); g.fillRoundedRectangle (16, 14, 30, 30, 8);
         label (g, "AZ", { 16, 14, 30, 30 }, 12, Colour (0xff101012), Justification::centred, 800);
         label (g, "AZ-LOOPS", { 54, 12, 170, 18 }, 15, az::text, Justification::centredLeft, 800);
-        label (g, eng.catalog->getStatus(), { 54, 30, 170, 14 }, 9, az::dim, Justification::centredLeft, 500);
+        label (g, (eng.catalog->isScanning() ? U ("Papka skanerlanmoqda\xe2\x80\xa6") : eng.catalog->getStatus()), { 54, 30, 170, 14 }, 9, az::dim, Justification::centredLeft, 500);
         label (g, usageText ? usageText() : String(), { 770, 14, (float) designW - 786, 30 }, 10.5f, Colour (0xff8ab4ff), Justification::centredRight, 600);
         // moslash qatori
         const auto ctx = context();
@@ -257,7 +257,7 @@ private:
     }
 
     // ---------------------------------------------------------------- chap panel
-    struct Entry { int kind; String value, label; };   // 0 — doimiy, 1 — paket, 2 — kategoriya
+    struct Entry { int kind; String value, label; };   // 0 — doimiy, 1 — paket, 2 — kategoriya, 3 — o'z papkam, 4 — papka qo'shish
     struct SideLabel { String title; Rectangle<float> r; };
     std::vector<Entry> entries; OwnedArray<TextButton> sideB; OwnedArray<SideLabel> sideLabels; String sideSig; int catIdx = 0;
     void rebuildSide()
@@ -267,6 +267,8 @@ private:
         for (int i = 0; i < 4; ++i) e.push_back ({ 0, String (i), U (fixed[i]) });
         for (auto& pk : eng.catalog->getPacks()) e.push_back ({ 1, pk.id, pk.name });
         for (auto& c : eng.catalog->categories()) e.push_back ({ 2, c, c });
+        for (auto& d : eng.catalog->getUserDirs()) e.push_back ({ 3, d, File (d).getFileName() });
+        e.push_back ({ 4, {}, U ("+ Papka qo'shish\xe2\x80\xa6") });
         String sig; for (auto& x : e) sig << x.kind << ":" << x.value << "|";
         if (sig == sideSig) return;
         const auto prev = isPositiveAndBelow (catIdx, (int) entries.size()) ? entries[(size_t) catIdx] : Entry { 0, "0", {} };
@@ -277,7 +279,13 @@ private:
             auto* b = sideB.add (new TextButton (entries[i].label));
             b->getProperties().set ("radius", 4.0f); b->setWantsKeyboardFocus (false);
             b->setColour (TextButton::buttonOnColourId, Colour (0xff3ddcc8).withAlpha (0.35f));
-            b->onClick = [this, i] { catIdx = (int) i; for (int k = 0; k < sideB.size(); ++k) sideB[k]->setToggleState (k == catIdx, dontSendNotification); refreshList(); };
+            if (entries[i].kind == 4) { b->onClick = [this] { chooseUserFolder(); }; b->setTooltip (U ("Kompyuter yoki telefondagi ovozlar / samplelar papkasini tanlang \xe2\x80\x94 ichidagi looplar shu ro'yxatda ko'rinadi va BEAT tempi, uslubi va tonalligiga moslashadi")); addAndMakeVisible (b); continue; }
+            if (entries[i].kind == 3) b->setTooltip (entries[i].value + U ("\n(o'ng tugma \xe2\x80\x94 yangilash / olib tashlash)"));
+            b->onClick = [this, i]
+            {
+                if (entries[i].kind == 3 && ModifierKeys::currentModifiers.isPopupMenu()) { userFolderMenu (entries[i].value); return; }
+                catIdx = (int) i; for (int k = 0; k < sideB.size(); ++k) sideB[k]->setToggleState (k == catIdx, dontSendNotification); refreshList();
+            };
             addAndMakeVisible (b);
         }
         for (int k = 0; k < sideB.size(); ++k) sideB[k]->setToggleState (k == catIdx, dontSendNotification);
@@ -293,7 +301,8 @@ private:
             if (kind != lastKind)
             {
                 y += 8;
-                sideLabels.add (new SideLabel { kind == 1 ? U ("SAMPLE PACK'LAR") : U ("KATEGORIYALAR"), { 24, y, 180, 12 } });
+                if (kind != 4 || lastKind != 3)
+                    sideLabels.add (new SideLabel { kind == 1 ? U ("SAMPLE PACK'LAR") : kind == 2 ? U ("KATEGORIYALAR") : U ("MENING PAPKALARIM"), { 24, y, 180, 12 } });
                 y += 16; lastKind = kind;
             }
             sideB[i]->setBounds (20, (int) y, 192, 24); y += 27;
@@ -304,6 +313,48 @@ private:
         repaint();
     }
 
+    // ---- o'z papkam: tanlash, yangilash, olib tashlash
+    std::unique_ptr<FileChooser> folderChooser;
+    void chooseUserFolder()
+    {
+        azgate::track ("loops_user_folder");
+       #if JUCE_ANDROID || JUCE_IOS
+        // telefonda: fayllar tanlanadi va ilova ichidagi "Mening fayllarim" papkasiga nusxalanadi
+        folderChooser = std::make_unique<FileChooser> (U ("Loop va samplelarni tanlang"), File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+        folderChooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::canSelectMultipleItems,
+                                    [this] (const FileChooser& fc)
+        {
+            auto dir = azloops::baseDir().getChildFile ("Mening fayllarim"); dir.createDirectory();
+            int n = 0;
+            for (auto& u : fc.getURLResults())
+            {
+                auto nm = File::createLegalFileName (URL::removeEscapeChars (u.toString (false).fromLastOccurrenceOf ("/", false, false)));
+                if (nm.isEmpty()) nm = "sample" + String (n) + ".wav";
+                if (auto in = u.createInputStream (URL::InputStreamOptions (URL::ParameterHandling::inAddress)))
+                {
+                    auto f = dir.getNonexistentChildFile (nm.upToLastOccurrenceOf (".", false, false), nm.fromLastOccurrenceOf (".", true, false), false);
+                    FileOutputStream out (f); if (out.openedOk()) { out.writeFromInputStream (*in, -1); ++n; }
+                }
+            }
+            if (n > 0) { if (eng.catalog->getUserDirs().contains (dir.getFullPathName())) eng.catalog->scanDir (dir); else eng.catalog->addUserDir (dir); }
+        });
+       #else
+        folderChooser = std::make_unique<FileChooser> (U ("Ovozlar / samplelar papkasini tanlang"), File::getSpecialLocation (File::userMusicDirectory));
+        folderChooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+                                    [this] (const FileChooser& fc) { const auto d = fc.getResult(); if (d.isDirectory()) eng.catalog->addUserDir (d); });
+       #endif
+    }
+    void userFolderMenu (const String& path)
+    {
+        PopupMenu m; m.addSectionHeader (File (path).getFileName());
+        m.addItem (1, U ("Qayta skanerlash (yangi fayllar)"));
+        m.addItem (2, U ("Ro'yxatdan olib tashlash (fayllar o'chmaydi)"));
+        m.showMenuAsync ({}, [this, path] (int r)
+        {
+            if (r == 1) eng.catalog->scanDir (File (path));
+            if (r == 2) { eng.catalog->removeUserDir (path); catIdx = 0; }
+        });
+    }
     // ---------------------------------------------------------------- ro'yxat
     struct Row { Item it; float score = 0, feel = -1; double mul = 1; bool cached = false; };
     std::vector<Row> filtered;
@@ -331,6 +382,7 @@ private:
             if (fixedIdx == 3 && ! it.isDemo) continue;
             if (cur.kind == 1 && it.pack != cur.value) continue;
             if (cur.kind == 2 && it.category != cur.value) continue;
+            if (cur.kind == 3 && it.pack != "user:" + cur.value) continue;
             if (genreBox.getSelectedId() > 1 && it.genre != genreBox.getText()) continue;
             if (freeB.getToggleState() && ! it.isFree) continue;
             if (q.isNotEmpty() && ! (it.name + " " + it.genre + " " + it.category + " " + it.key + " " + it.tags.joinIntoString (" ")).toLowerCase().contains (q)) continue;

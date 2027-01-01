@@ -306,7 +306,8 @@ inline int kickRootFromSample (const juce::AudioBuffer<float>& b, double sr)
 }
 
 // ---------------------------------------------------------------- generator
-struct GenParams { int genre = 0, key = 9, mode = 0, mood = 0, seed = 1, arp = 0, bars = 4; int prog[4] { 0, 5, 2, 6 }; BeatInfo beat; };
+constexpr int maxProg = 16;   // akkordlar ketma-ketligi: har takt uchun (16 taktgacha)
+struct GenParams { int genre = 0, key = 9, mode = 0, mood = 0, seed = 1, arp = 0, bars = 4, progLen = 4; int prog[maxProg] { 0, 5, 2, 6, 0, 5, 2, 6, 0, 5, 2, 6, 0, 5, 2, 6 }; BeatInfo beat; };
 
 // ---------------------------------------------------------------- ARP banki trek turiga qarab: bass (101..) va akkord o'ynash (201..)
 inline const char* bassArpStyles[] = {
@@ -339,7 +340,7 @@ inline juce::String arpStyleName (int id)
     return juce::String::fromUTF8 (arpStyles[juce::jlimit (0, (int) std::size (arpStyles) - 1, id)]);
 }
 static_assert (std::size (genreBeatStyle) == std::size (genres), "har janrga beat uslubi");
-struct Song { NoteList notes[numParts][numLayers]; int prog[4] {}, bridgeProg[4] {}; };
+struct Song { NoteList notes[numParts][numLayers]; int prog[maxProg] {}, bridgeProg[maxProg] {}; };
 
 inline int scaleNote (int key, int mode, int degree, int octave)
 {
@@ -373,6 +374,61 @@ inline juce::String degreeName (int mode, int degree)
     const int third = (modes[mode].iv[(d + 2) % 7] - modes[mode].iv[d] + 12) % 12;
     return third == 3 ? lo[d] : up[d];
 }
+// ---- garmoniya indikatori: xromatik (lad tashqarisidagi) akkordlar — tonika (key) dan yarim ton bo'yicha
+struct ChromChord { const char* deg; int semis; bool minor; bool dom; };
+inline const ChromChord chromChords[] = {
+    { "\xe2\x99\xad" "II", 1, false, false }, { "\xe2\x99\xad" "III", 3, false, false }, { "iv", 5, true, false },
+    { "\xe2\x99\xad" "VI", 8, false, false }, { "\xe2\x99\xad" "VII", 10, false, true }, { "V/V", 2, false, true },
+};
+// minor ladlar uchun: major'dan olingan va ikkilamchi dominantalar
+inline const ChromChord chromMinor[] = {
+    { "\xe2\x99\xad" "II", 1, false, false }, { "V/V", 2, false, true }, { "I", 0, false, false },
+    { "IV", 5, false, false }, { "V7", 7, false, true }, { "V/iv", 0, false, true },
+};
+constexpr int numChrom = (int) std::size (chromChords);
+static_assert (std::size (chromMinor) == std::size (chromChords), "bir xil son");
+inline bool minorMode (int mode) { return (modes[mode].iv[2] - modes[mode].iv[0] + 12) % 12 == 3; }
+inline const ChromChord& chromAtMode (int mode, int c) { c = juce::jlimit (0, numChrom - 1, c); return minorMode (mode) ? chromMinor[c] : chromChords[c]; }
+inline std::vector<int> chromTones (int key, int mode, int c, bool seventh)
+{
+    const auto& x = chromAtMode (mode, c);
+    const int r = (key + x.semis) % 12;
+    std::vector<int> v { r, (r + (x.minor ? 3 : 4)) % 12, (r + 7) % 12 };
+    if (seventh) v.push_back ((r + (x.dom || x.minor ? 10 : 11)) % 12);
+    return v;
+}
+inline juce::String chromName (int key, int mode, int c, bool seventh)
+{
+    const auto& x = chromAtMode (mode, c);
+    return juce::String (noteNames[(key + x.semis) % 12]) + (x.minor ? "m" : "") + (seventh ? (x.dom || x.minor ? "7" : "maj7") : "");
+}
+inline bool inScale (int key, int mode, int pc)
+{
+    for (int d = 0; d < 7; ++d) if ((key + modes[mode].iv[d]) % 12 == ((pc % 12) + 12) % 12) return true;
+    return false;
+}
+// notalarni yangi akkordga ergashtirish: har nota eski akkordning eng yaqin tovushiga nisbatan o'z o'rnini saqlab,
+// yangi akkordning mos tovushiga ko'chadi (eng yaqin oktavada). toScale — lad tashqarisiga chiqqan o'tkinchi notalar ladga tortiladi.
+inline void followChord (NoteList& notes, double b0, double b1, const std::vector<int>& oldPc, const std::vector<int>& newPc, int key, int mode, bool toScale)
+{
+    if (oldPc.empty() || newPc.empty()) return;
+    for (auto& n : notes)
+    {
+        if (n.start < b0 - 1e-4 || n.start >= b1 - 1e-4) continue;
+        const int pc = n.pitch % 12;
+        int bestK = 0, bestD = 99;
+        for (int k = 0; k < (int) oldPc.size(); ++k)
+        {
+            int d = ((pc - oldPc[(size_t) k]) % 12 + 12) % 12; if (d > 6) d -= 12;
+            if (std::abs (d) < std::abs (bestD)) { bestD = d; bestK = k; }
+        }
+        int target = (newPc[(size_t) juce::jmin (bestK, (int) newPc.size() - 1)] + bestD + 24) % 12;
+        if (toScale && bestD != 0 && ! inScale (key, mode, target))
+            target = (target + (bestD > 0 ? 1 : 11)) % 12;
+        int delta = ((target - pc) % 12 + 12) % 12; if (delta > 6) delta -= 12;
+        n.pitch = juce::jlimit (0, 127, n.pitch + delta);
+    }
+}
 // ovoz yetaklash: oldingi akkordga eng yaqin aylanma
 inline std::vector<int> voiceLead (std::vector<int> c, const std::vector<int>& prev, int lo, int hi)
 {
@@ -398,8 +454,8 @@ inline Song generate (const GenParams& gp)
     const auto& G = genres[juce::jlimit (0, numGenres - 1, gp.genre)];
     const int key = gp.key, mode = gp.mode, bpb = juce::jmax (2, gp.beat.bpb);
     const float bar = (float) bpb;
-    for (int i = 0; i < 4; ++i) song.prog[i] = gp.prog[i];
-    { const auto& alt = G.prog[(gp.mood + 2) % numMoods]; for (int i = 0; i < 4; ++i) song.bridgeProg[i] = alt[i]; }
+    for (int i = 0; i < maxProg; ++i) song.prog[i] = gp.prog[i % juce::jlimit (1, maxProg, gp.progLen)];
+    { const auto& alt = G.prog[(gp.mood + 2) % numMoods]; for (int i = 0; i < maxProg; ++i) song.bridgeProg[i] = alt[i % 4]; }
     std::vector<float> kicks = gp.beat.kicks, hats = gp.beat.hats;
     if (kicks.empty()) kicks = { 0.0f, bar * 0.5f };
     if (hats.empty()) for (float t = 0; t < bar - 1e-3f; t += 0.5f) hats.push_back (t);
@@ -426,7 +482,7 @@ inline Song generate (const GenParams& gp)
         for (int b = 0; b < juce::jlimit (1, 16, gp.bars); ++b)
         {
             const float t0 = b * bar;
-            const int deg = prog[b % 4];
+            const int deg = prog[b % maxProg];
             const auto tri = chordTones (key, mode, deg, 3, false);
             const auto full = chordTones (key, mode, deg, 3, G.sevenths);
             const int root1 = scaleNote (key, mode, deg, bassLow ? 1 : 2);
@@ -501,7 +557,7 @@ inline Song generate (const GenParams& gp)
                     break;
                 case bsWalk:
                 {
-                    const int nxt = scaleNote (key, mode, prog[(b + 1) % 4], 2);
+                    const int nxt = scaleNote (key, mode, prog[(b + 1) % juce::jlimit (1, maxProg, gp.bars)], 2);
                     const int walk[4] = { root1, scaleNote (key, mode, deg + 2, 2), fifth1, nxt + (rnd.nextBool() ? 1 : -1) };
                     for (int i = 0; i < bpb && i < 4; ++i) addB ((float) i, 0.9f, walk[i], i == 0 ? 108 : 92);
                     break;
@@ -511,7 +567,7 @@ inline Song generate (const GenParams& gp)
                     break;
                 case bsTumbao:
                 {
-                    const int nxt = scaleNote (key, mode, prog[(b + 1) % 4], 2);
+                    const int nxt = scaleNote (key, mode, prog[(b + 1) % juce::jlimit (1, maxProg, gp.bars)], 2);
                     addB (0, 1.4f, root1, 104); addB (1.5f, 1.4f, fifth1, 96); addB (3.0f, 1.0f, nxt, 100);
                     break;
                 }
@@ -582,7 +638,7 @@ inline Song generate (const GenParams& gp)
                     if (rh[i][0] < 0) break;
                     const float s = rh[i][0] * bar / 4, l = rh[i][1] * bar / 4;
                     const int barOf = (int) (s / bar);
-                    const int dg = prog[(b + barOf) % 4];
+                    const int dg = prog[(b + barOf) % juce::jlimit (1, maxProg, gp.bars)];
                     const bool strong = std::abs (s - std::round (s)) < 1e-3f;
                     int target;
                     if (b % 4 == 2 && i >= 5) target = scaleNote (key, mode, 0, 5);                       // javob — tonikaga
@@ -672,12 +728,15 @@ public:
         bpm = bpmNow; blockN = juce::jmin (n, cap);
         for (int l = 0; l < maxLayers; ++l)
         {
-            const bool on = layers != nullptr && l < count && layers[l].fxp.any();
+            const bool on = layers != nullptr && l < count && (layers[l].fxp.any() || insOn[l]);
             if (on) { fxP[l] = layers[l].fxp; std::fill_n (tb[(size_t) l][0].data(), blockN, 0.0f); std::fill_n (tb[(size_t) l][1].data(), blockN, 0.0f); }
             if (fxOn[l] && ! on) tfx[(size_t) l].reset();
             fxOn[l] = on;
         }
     }
+    // VST effekt insertlari: trek ovozi alohida buferda yig'ilib, AZ effektlaridan oldin plaginlardan o'tadi
+    bool insOn[maxLayers] {};
+    std::function<void (int, float*, float*, int)> runInsert;
     float* trackL (int l) { return fxOn[l] ? tb[(size_t) l][0].data() : nullptr; }
     float* trackR (int l) { return fxOn[l] ? tb[(size_t) l][1].data() : nullptr; }
     void allOff() { for (auto& v : voices) if (v.active) v.release = true; }
@@ -694,7 +753,7 @@ public:
         v->target = f;
         if (! legato || L.glide <= 0.0005f) v->freq = f;
         v->glideK = L.glide > 0.0005f ? (float) std::exp (-1.0 / (L.glide * rate)) : 0.0f;
-        v->L = L; v->layer = layer; v->vel = vel / 127.0f; v->delay = offset; v->gate = L.smp != nullptr && L.oneShot ? -1.0 : durSamples; v->age = 0;
+        v->L = L; v->layer = layer; v->pitch = pitch; v->vel = vel / 127.0f; v->delay = offset; v->gate = L.smp != nullptr && L.oneShot ? -1.0 : durSamples; v->age = 0;
         v->release = false; v->active = true;
         if (! legato)
         {
@@ -704,6 +763,13 @@ public:
             v->spos = L.smp != nullptr ? (double) L.smpStart * L.smp->getNumSamples() : 0.0;
             v->sStart = v->spos;
         }
+    }
+    // jonli chalish (MIDI klaviatura): tugma qo'yib yuborilganda nota tugaydi
+    void noteOff (int layer, int pitch, int offset)
+    {
+        for (auto& v : voices)
+            if (v.active && ! v.release && v.layer == layer && v.pitch == pitch && v.gate > 0)
+                v.gate = juce::jmax (1.0, v.age + juce::jmax (0, offset - juce::jmax (0, v.delay)));
     }
     // L/R: quruq chiqish, FL/FR: reverb'ga yuborish
     void render (float* L, float* R, float* FL, float* FR, int n)
@@ -844,7 +910,8 @@ public:
             if (fxOn[l])
             {
                 auto* a = tb[(size_t) l][0].data(); auto* b = tb[(size_t) l][1].data();
-                tfx[(size_t) l].process (a, b, m, fxP[l], bpm);
+                if (insOn[l] && runInsert) runInsert (l, a, b, m);
+                if (fxP[l].any()) tfx[(size_t) l].process (a, b, m, fxP[l], bpm);
                 juce::FloatVectorOperations::add (L, a, m); juce::FloatVectorOperations::add (R, b, m);
             }
         // umumiy sidechain holati (kick bo'lmasa ham so'nadi)
@@ -865,7 +932,7 @@ private:
     }
     struct Voice
     {
-        bool active = false, release = false; int layer = 0, delay = 0, stage = 0;
+        bool active = false, release = false; int layer = 0, delay = 0, stage = 0, pitch = -1;
         double freq = 440, target = 440, ph[7] {}, subPh = 0, gate = -1, age = 0, spos = 0, sStart = 0; float glideK = 0;
         float env = 0, fenv = 1, fmIdx = 1, vel = 1, s1[2] {}, s2[2] {};
         std::array<float, 4096> kb {}; int kw = 0; float kPrev = 0, kG = 0.999f, kB = 0.4f, kDelay = 100, kBody = 0;   // tor modeli
